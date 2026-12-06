@@ -519,7 +519,10 @@ impl CleanerApp {
             Status::BinUnsupported => {
                 (Tone::Warning, tr(en, "Chức năng Thùng rác chỉ có trên Windows.", "The Recycle Bin is only available on Windows.").into())
             }
-            Status::ProtectedSizesDone => (Tone::Info, tr(en, "Đã kiểm tra dung lượng thư mục hệ thống (chỉ đọc).", "Protected folder size check complete (read-only).").into()),
+            Status::ProtectedSizesDone => (
+                Tone::Info,
+                tr(en, "Đã kiểm tra dung lượng thư mục hệ thống (chỉ đọc).", "Protected folder size check complete (read-only).").into(),
+            ),
         }
     }
 
@@ -1264,7 +1267,9 @@ impl CleanerApp {
                         if ui.add(primary_button(tr(english, "Tiếp tục kiểm tra dung lượng", "Continue with size check"))).clicked() { confirmed = true; }
                     });
                 });
-                if response.should_close() { close = true; }
+                if response.should_close() {
+                    close = true;
+                }
             }
         }
         if confirmed {

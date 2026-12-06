@@ -303,7 +303,10 @@ pub fn shader_cache_dirs() -> Vec<(PathBuf, Category)> {
         ("NVIDIA/GLCache", Category::NvidiaShader),
         ("NVIDIA/DXCache", Category::NvidiaShader),
         ("AMD/DxCache", Category::AmdShader),
-    ].into_iter().map(|(relative, category)| (local.join(relative), category)).collect()
+    ]
+    .into_iter()
+    .map(|(relative, category)| (local.join(relative), category))
+    .collect()
 }
 
 fn thumbnail_cache_files(progress: &Progress, out: &mut Vec<Item>, skipped: &mut u64) {
@@ -311,14 +314,21 @@ fn thumbnail_cache_files(progress: &Progress, out: &mut Vec<Item>, skipped: &mut
     let Ok(entries) = fs::read_dir(&root) else { return };
     progress.set_current(&root);
     for entry in entries.flatten() {
-        if progress.cancelled() { break; }
+        if progress.cancelled() {
+            break;
+        }
         let path = entry.path();
         let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
-        if !(name.starts_with("thumbcache_") || name.starts_with("iconcache_")) || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("db")) {
+        if !(name.starts_with("thumbcache_") || name.starts_with("iconcache_"))
+            || !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+        {
             continue;
         }
         let Ok(meta) = fs::symlink_metadata(&path) else { continue };
-        if !meta.is_file() || meta.file_type().is_symlink() || platform::is_cloud_or_system_file(&meta) { *skipped += 1; continue; }
+        if !meta.is_file() || meta.file_type().is_symlink() || platform::is_cloud_or_system_file(&meta) {
+            *skipped += 1;
+            continue;
+        }
         progress.files.fetch_add(1, Ordering::Relaxed);
         progress.bytes.fetch_add(meta.len(), Ordering::Relaxed);
         out.push(Item::new(path, meta.len(), Category::ThumbnailCache));
@@ -332,14 +342,25 @@ fn old_user_app_logs(progress: &Progress, out: &mut Vec<Item>, skipped: &mut u64
     let now = SystemTime::now();
     for relative in roots {
         let root = roaming.join(relative);
-        if !root.is_dir() { continue; }
+        if !root.is_dir() {
+            continue;
+        }
         progress.set_current(&root);
         for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
-            if progress.cancelled() { break; }
-            if !entry.file_type().is_file() || !entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log")) { continue; }
+            if progress.cancelled() {
+                break;
+            }
+            if !entry.file_type().is_file() || !entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log")) {
+                continue;
+            }
             let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
-            if meta.file_type().is_symlink() || !old_enough(&meta, min_age, now) { continue; }
-            if platform::is_cloud_or_system_file(&meta) { *skipped += 1; continue; }
+            if meta.file_type().is_symlink() || !old_enough(&meta, min_age, now) {
+                continue;
+            }
+            if platform::is_cloud_or_system_file(&meta) {
+                *skipped += 1;
+                continue;
+            }
             progress.files.fetch_add(1, Ordering::Relaxed);
             progress.bytes.fetch_add(meta.len(), Ordering::Relaxed);
             out.push(Item::new(entry.into_path(), meta.len(), Category::AppLog));
@@ -356,12 +377,19 @@ pub fn protected_folder_sizes() -> Vec<(String, u64, bool)> {
         .map(|(label, root)| {
             let present = root.is_dir();
             let bytes = if present {
-                WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok)
-                    .filter(|entry| entry.file_type().is_file()).filter_map(|entry| entry.metadata().ok())
+                WalkDir::new(root)
+                    .follow_links(false)
+                    .into_iter()
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.file_type().is_file())
+                    .filter_map(|entry| entry.metadata().ok())
                     .fold(0_u64, |sum, meta| sum.saturating_add(meta.len()))
-            } else { 0 };
+            } else {
+                0
+            };
             (label.to_string(), bytes, present)
-        }).collect()
+        })
+        .collect()
 }
 
 const PROTECTED_NAMES: [&str; 9] = [
@@ -476,9 +504,15 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
             if *dev_caches {
                 roots.extend(developer_cache_dirs());
             }
-            if *shader_cache { roots.extend(shader_cache_dirs()); }
-            if *thumbnail_cache { thumbnail_cache_files(progress, &mut items, &mut skipped_cloud); }
-            if *app_logs { old_user_app_logs(progress, &mut items, &mut skipped_cloud); }
+            if *shader_cache {
+                roots.extend(shader_cache_dirs());
+            }
+            if *thumbnail_cache {
+                thumbnail_cache_files(progress, &mut items, &mut skipped_cloud);
+            }
+            if *app_logs {
+                old_user_app_logs(progress, &mut items, &mut skipped_cloud);
+            }
             for (root, category) in roots {
                 if progress.cancelled() {
                     break;
