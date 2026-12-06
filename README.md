@@ -1,47 +1,58 @@
-# Dọn dẹp Windows
+# Strictly Window Cleaner
 
-Ứng dụng desktop portable viết bằng Rust cho Windows 10/11.
+A lightweight, portable Windows cleanup utility built with Rust. Strictly Window Cleaner helps you review temporary data and locate large files without scanning or modifying protected Windows system files.
 
-## Hiện có
+> The app permanently deletes selected files. Review the scan results carefully before confirming a cleanup.
 
-- Quét `%TEMP%` và cache các hồ sơ Chrome, Edge, Brave, Vivaldi, Opera, Opera GX và Firefox.
-- Tùy chọn quét cache người dùng cho Discord, Slack, Teams và VS Code.
-- Tùy chọn quét cache npm, Yarn, Python pip và HTTP NuGet của .NET.
-- Tùy chọn quét dump sự cố ứng dụng trong hồ sơ người dùng nếu cũ hơn 30 ngày; nhóm này có thể bị tắt.
-- Không quét npm global modules, kho package NuGet toàn cục, cache uv, cookie, mật khẩu, tệp `.sys` hoặc thư mục hệ thống.
-- Đánh giá kết quả theo màu: cache đã nhận diện là Bình thường; TEMP/dump cũ là Cần xem lại; tệp lớn do người dùng chọn là Rủi ro cao. Có nút chọn nhanh theo từng mức.
-- Chọn thư mục để tìm tệp từ 500 MB trở lên.
-- Chọn tệp rồi xác nhận để xóa vĩnh viễn.
-- Làm trống Thùng rác qua hộp thoại xác nhận riêng.
-- Không quét/xóa cookie, mật khẩu hay lịch sử trình duyệt.
-- Tác vụ quét và xóa chạy nền; bỏ qua thư mục và liên kết tượng trưng khi xóa.
-- Giao diện Tiếng Việt / English; nhúng Noto Sans để hiển thị đầy đủ dấu tiếng Việt mà không phụ thuộc font hệ thống.
+## Features
 
-## Biên dịch portable
+- Scan the current user's temporary folder (`%TEMP%`) and supported browser caches for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, and Firefox.
+- Optionally scan known user-data caches for Discord, Slack, Microsoft Teams, and Visual Studio Code.
+- Optionally scan selected developer caches, including npm, Yarn, Python pip, and the .NET HTTP cache.
+- Find files of 500 MB or larger in folders you choose.
+- Filter scan results by risk level and select items for review.
+- Empty the Windows Recycle Bin through a separate confirmation.
+- Use the interface in English or Vietnamese, with a bundled font for Vietnamese text rendering.
 
-Trên Windows, chạy:
+## Safety and scope
+
+- The app scans and recommends items; you choose what to delete and confirm before deletion.
+- Selected files are permanently deleted. They are not moved to the Recycle Bin.
+- Browser cookies, passwords, and browsing history are not scanned or deleted.
+- Windows system locations and `.sys` files are excluded.
+- Large-file search only checks folders selected by the user. It sorts by size and does not infer whether a file is unused.
+- Known application cache paths are checked; custom cache locations may not be detected.
+- Files locked by a running application may be skipped and reported.
+- Optional user application crash dumps are limited to files older than 30 days. Crash dumps can contain diagnostic information.
+- npm global modules, the global NuGet package store, and the `uv` cache are excluded.
+
+## Run the portable app
+
+Download `windows-cleaner.exe` from the [latest GitHub Release](https://github.com/tinhn90/strictly-window-cleaner/releases/latest) and run it. No installation is required. Keep the executable in a folder you can write to if you want to replace it with a newer version later.
+
+## Build from source
+
+Requirements: Windows and the stable Rust toolchain.
 
 ```powershell
-cargo build --release
+cargo build --locked --release
 ```
 
-Chương trình nằm tại `target/release/windows-cleaner.exe`; bản cập nhật mới nhất được đặt trong `dist/windows-cleaner-userdata.exe`. Không cần cài đặt; có thể chép tệp `.exe` sang vị trí khác để chạy. Lần biên dịch đầu cần tải các crate từ crates.io.
+The executable is created at `target/release/windows-cleaner.exe`. The first build downloads dependencies from crates.io.
 
-## Phát hành trên GitHub
+## Publish a GitHub Release
 
-GitHub Actions tự biên dịch bản portable và đính kèm `windows-cleaner.exe` vào GitHub Release mỗi khi đẩy một tag phiên bản dạng `v*`, ví dụ:
+GitHub Actions builds the portable executable on a Windows runner and attaches it to a release whenever a version tag matching `v*` is pushed. For example:
 
 ```powershell
 git tag v0.1.0
 git push origin v0.1.0
 ```
 
-Workflow chạy trên Windows và dùng `Cargo.lock` để khóa phiên bản thư viện.
+The workflow uses `Cargo.lock` to build with the project's locked dependency versions and generates release notes automatically.
 
-## Giới hạn hiện tại
+## Current limitations
 
-- Cache quét theo đường dẫn hồ sơ mặc định của Chrome/Edge và các hồ sơ Firefox; hồ sơ Chromium tùy chỉnh chưa tự phát hiện.
-- Dung lượng tệp lớn mặc định từ 500 MB; chỉ dựa vào kích thước, không suy đoán lần sử dụng gần nhất.
-- Một số tệp cache đang được trình duyệt sử dụng sẽ không xóa được và được báo là đã bỏ qua.
-- Cache ứng dụng chỉ gồm các đường dẫn cụ thể đã biết; cache ứng dụng tùy chỉnh không tự phát hiện.
-- Dump sự cố chứa thông tin chẩn đoán; chỉ bật nhóm này nếu không cần giữ lại các báo cáo lỗi cũ.
+- Browser cache discovery uses known default profile locations. Custom Chromium profile locations are not detected automatically.
+- The large-file threshold is 500 MB. The app does not determine when a file was last used.
+- Cache discovery is limited to the application paths listed above; custom application cache paths are not detected.
