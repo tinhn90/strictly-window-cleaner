@@ -1,17 +1,22 @@
 [package]
 name = "windows-cleaner"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
-description = "Portable Windows cleanup helper"
+description = "Strictly Window Cleaner - portable Windows cleanup helper"
+rust-version = "1.95"
 
 [dependencies]
-eframe = "0.31"
+# The OpenGL (glow) renderer works on older GPUs and keeps the executable small.
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "x11", "wayland"] }
+egui_extras = "0.38"
 walkdir = "2.5"
-rfd = "0.15"
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+rfd = "0.18"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_Globalization"] }
 
 [profile.release]
-opt-level = "z"
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true
