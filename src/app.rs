@@ -90,9 +90,9 @@ enum Tone {
 }
 
 enum Dialog {
-    ConfirmDelete { acknowledged: bool },
-    ConfirmRecycle(Option<RecycleBinInfo>),
-    ConfirmProtectedInspection,
+    Delete { acknowledged: bool },
+    Recycle(Option<RecycleBinInfo>),
+    ProtectedInspection,
 }
 
 pub struct CleanerApp {
@@ -434,7 +434,7 @@ impl CleanerApp {
                 WorkerMsg::BinInfo(info) => match info {
                     Some(info) if info.items == 0 => self.status = Status::BinAlreadyEmpty,
                     _ if !cfg!(windows) => self.status = Status::BinUnsupported,
-                    _ => self.dialog = Some(Dialog::ConfirmRecycle(info)),
+                    _ => self.dialog = Some(Dialog::Recycle(info)),
                 },
                 WorkerMsg::BinEmptied(outcome) => {
                     self.status = match outcome {
@@ -840,7 +840,7 @@ impl CleanerApp {
                 let mut inspect = self.inspect_protected;
                 if ui.checkbox(&mut inspect, self.t("Kiểm tra dung lượng Windows.old, WinSxS và Installer (chỉ đọc)", "Inspect Windows.old, WinSxS and Installer sizes (read-only)")).changed() {
                     if inspect {
-                        self.dialog = Some(Dialog::ConfirmProtectedInspection);
+                        self.dialog = Some(Dialog::ProtectedInspection);
                     } else {
                         self.inspect_protected = false;
                         self.protected_sizes.clear();
@@ -1011,7 +1011,7 @@ impl CleanerApp {
                             format!("Xóa {selected_count} tệp…")
                         };
                         if ui.add_enabled(idle && selected_count > 0, danger_button(label)).clicked() {
-                            self.dialog = Some(Dialog::ConfirmDelete { acknowledged: false });
+                            self.dialog = Some(Dialog::Delete { acknowledged: false });
                         }
                         let summary = if self.english {
                             format!("{selected_count} selected • {}", format_size(selected_bytes))
@@ -1119,7 +1119,7 @@ impl CleanerApp {
         let mut close = false;
         let mut confirmed = false;
         match dialog {
-            Dialog::ConfirmDelete { acknowledged } => {
+            Dialog::Delete { acknowledged } => {
                 let selected: Vec<&Item> = self.items.iter().filter(|item| item.selected).collect();
                 let bytes: u64 = selected.iter().map(|item| item.size).sum();
                 let dangerous = selected.iter().filter(|item| item.risk() == Risk::Dangerous).count();
@@ -1207,7 +1207,7 @@ impl CleanerApp {
                     return;
                 }
             }
-            Dialog::ConfirmRecycle(info) => {
+            Dialog::Recycle(info) => {
                 let info = *info;
                 let response = egui::Modal::new(egui::Id::unique("confirm-recycle")).frame(dialog_frame()).show(ctx, |ui| {
                     ui.set_width(420.0);
@@ -1248,7 +1248,7 @@ impl CleanerApp {
                     return;
                 }
             }
-            Dialog::ConfirmProtectedInspection => {
+            Dialog::ProtectedInspection => {
                 let response = egui::Modal::new(egui::Id::unique("confirm-protected-inspection")).frame(dialog_frame()).show(ctx, |ui| {
                     ui.set_width(440.0);
                     ui.label(RichText::new(tr(english, "Kiểm tra thư mục Windows được bảo vệ?", "Inspect protected Windows folders?")).size(20.0).strong().color(TEXT));
