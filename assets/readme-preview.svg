@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" role="img" aria-labelledby="title desc">
+  <title id="title">Strictly Window Cleaner interface preview</title>
+  <desc id="desc">English language desktop app preview showing cleanup categories, scan results, risk filters, and a protected folders warning.</desc>
+  <defs>
+    <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#edf3fc"/><stop offset="1" stop-color="#f7f8fc"/></linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="8" stdDeviation="14" flood-color="#273957" flood-opacity=".09"/></filter>
+  </defs>
+  <rect width="1200" height="720" rx="28" fill="url(#bg)"/>
+  <rect x="22" y="22" width="1156" height="676" rx="20" fill="#fff" filter="url(#shadow)"/>
+  <rect x="22" y="22" width="1156" height="54" rx="20" fill="#f7f9fc"/>
+  <path d="M22 56v20h1156V56" fill="#f7f9fc"/>
+  <circle cx="51" cy="49" r="6" fill="#ff7e73"/><circle cx="72" cy="49" r="6" fill="#ffc85b"/><circle cx="93" cy="49" r="6" fill="#65c990"/>
+  <text x="600" y="54" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#66738a">Strictly Window Cleaner</text>
+  <rect x="22" y="76" width="226" height="622" fill="#f7f9fc"/>
+  <rect x="44" y="106" width="40" height="40" rx="12" fill="#3978e8"/><path d="M56 126h16m-8-8v16" stroke="#fff" stroke-width="3" stroke-linecap="round"/>
+  <text x="96" y="124" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" fill="#26344d">Strictly Window</text>
+  <text x="96" y="143" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" fill="#26344d">Cleaner</text>
+  <rect x="38" y="177" width="194" height="44" rx="10" fill="#e8f0ff"/><text x="65" y="205" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="600" fill="#2864c8">⌂  Cleanup</text>
+  <text x="65" y="261" font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#69758a">⚙  Options</text>
+  <text x="48" y="654" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#8792a5">Portable • English</text>
+  <text x="284" y="133" font-family="Segoe UI,Arial,sans-serif" font-size="27" font-weight="700" fill="#202d43">Review cleanup suggestions</text>
+  <text x="284" y="162" font-family="Segoe UI,Arial,sans-serif" font-size="14" fill="#6d788c">Choose what to scan. Nothing is deleted until you select items and confirm.</text>
+  <rect x="284" y="187" width="410" height="137" rx="14" fill="#fff" stroke="#e4e9f1"/>
+  <text x="306" y="219" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" fill="#27354d">Temporary and browser cache</text>
+  <text x="306" y="246" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#6d788c">User TEMP, Chrome, Edge, Firefox and more</text>
+  <rect x="306" y="268" width="151" height="36" rx="9" fill="#3978e8"/><text x="381" y="291" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#fff">Scan selected caches</text>
+  <rect x="712" y="187" width="432" height="137" rx="14" fill="#fff" stroke="#e4e9f1"/>
+  <text x="734" y="219" font-family="Segoe UI,Arial,sans-serif" font-size="16" font-weight="700" fill="#27354d">Additional cleanup folders</text>
+  <text x="734" y="246" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#6d788c">Thumbnails • Shader caches • Old app logs</text>
+  <rect x="734" y="268" width="178" height="36" rx="9" fill="#f0f4fa"/><text x="823" y="291" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#40516b">Choose categories ▾</text>
+  <rect x="284" y="342" width="860" height="74" rx="12" fill="#fff7e9" stroke="#f2d49b"/>
+  <path d="M310 366l10 20h-20z" fill="#d9911a"/><text x="310" y="382" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#fff">!</text>
+  <text x="337" y="373" font-family="Segoe UI,Arial,sans-serif" font-size="14" font-weight="700" fill="#8c5c12">Protected Windows folders — never clean manually</text>
+  <text x="337" y="396" font-family="Segoe UI,Arial,sans-serif" font-size="12" fill="#7a6545">Optional size check only; their files are never offered for deletion.</text>
+  <text x="284" y="456" font-family="Segoe UI,Arial,sans-serif" font-size="18" font-weight="700" fill="#27354d">Scan results</text>
+  <rect x="284" y="472" width="860" height="42" rx="9" fill="#f7f9fc"/>
+  <rect x="300" y="480" width="128" height="28" rx="7" fill="#e4f5eb"/><text x="364" y="499" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#23834a">Normal  12</text>
+  <rect x="438" y="480" width="132" height="28" rx="7" fill="#fff2d7"/><text x="504" y="499" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#9d6811">Warning  3</text>
+  <rect x="580" y="480" width="142" height="28" rx="7" fill="#fde8e7"/><text x="651" y="499" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="600" fill="#b8433b">Dangerous  2</text>
+  <text x="306" y="548" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#778398">SELECT</text><text x="380" y="548" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#778398">SIZE</text><text x="475" y="548" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#778398">REVIEW</text><text x="595" y="548" font-family="Segoe UI,Arial,sans-serif" font-size="12" font-weight="700" fill="#778398">LOCATION</text>
+  <path d="M300 562h828M300 607h828" stroke="#edf0f5"/>
+  <rect x="306" y="572" width="14" height="14" rx="3" fill="#fff" stroke="#bec8d7"/><text x="380" y="584" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35445c">84.2 MB</text><text x="475" y="584" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#23834a">Normal</text><text x="595" y="584" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35445c">Chrome cache</text>
+  <rect x="306" y="617" width="14" height="14" rx="3" fill="#fff" stroke="#bec8d7"/><text x="380" y="629" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35445c">26.7 MB</text><text x="475" y="629" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#9d6811">Warning</text><text x="595" y="629" font-family="Segoe UI,Arial,sans-serif" font-size="13" fill="#35445c">Old app log</text>
+  <rect x="939" y="642" width="189" height="38" rx="9" fill="#c34e48"/><text x="1033" y="667" text-anchor="middle" font-family="Segoe UI,Arial,sans-serif" font-size="13" font-weight="600" fill="#fff">Delete selected…</text>
+</svg>

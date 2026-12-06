@@ -10,13 +10,15 @@ const LARGE_FILE_MIN: u64 = 500 * 1024 * 1024;
 struct Item { path: PathBuf, size: u64, group: String, risk: Risk }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Risk { Normal, Warning, Dangerous }
-enum WorkerMsg { Scan(Vec<Item>, String), Deleted(usize, String), Emptied(String) }
+enum WorkerMsg { Scan(Vec<Item>, String), Deleted(usize, String), Emptied(String), Inspected(String) }
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Home, Options, Results }
 struct CleanerApp {
     items: Vec<Item>, selected: HashSet<usize>, folder: Option<PathBuf>, tx: Sender<WorkerMsg>, rx: Receiver<WorkerMsg>,
     busy: bool, status: String, confirm_delete: bool, confirm_recycle: bool, english: bool, font_loaded: bool,
     scan_app_caches: bool, scan_dev_caches: bool, scan_old_dumps: bool,
+    scan_thumbnail_cache: bool, scan_shader_cache: bool, scan_old_app_logs: bool,
+    inspect_protected_folders: bool, confirm_protected_inspection: bool, protected_report: String,
     page: Page, back_stack: Vec<Page>, forward_stack: Vec<Page>, scanning: bool, cancel_scan: Arc<AtomicBool>,
 }
 
@@ -26,7 +28,9 @@ impl Default for CleanerApp {
         Self { items: vec![], selected: HashSet::new(), folder: None, tx, rx, busy: false,
             status: "Chọn mục cần quét. Tệp sẽ chỉ bị xóa sau khi bạn chọn và xác nhận.".into(),
             confirm_delete: false, confirm_recycle: false, english: false, font_loaded: false,
-            scan_app_caches: false, scan_dev_caches: false, scan_old_dumps: false, page: Page::Home,
+            scan_app_caches: false, scan_dev_caches: false, scan_old_dumps: false,
+            scan_thumbnail_cache: false, scan_shader_cache: false, scan_old_app_logs: false, page: Page::Home,
+            inspect_protected_folders: false, confirm_protected_inspection: false, protected_report: String::new(),
             back_stack: Vec::new(), forward_stack: Vec::new(), scanning: false, cancel_scan: Arc::new(AtomicBool::new(false)) }
     }
 }
@@ -128,6 +132,80 @@ fn developer_cache_dirs() -> Vec<(PathBuf, &'static str)> {
     dirs
 }
 
+fn shader_cache_dirs() -> Vec<(PathBuf, &'static str)> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
+    [
+        ("D3DSCache", "DirectX shader cache"),
+        ("NVIDIA/GLCache", "NVIDIA shader cache"),
+        ("NVIDIA/DXCache", "NVIDIA shader cache"),
+        ("AMD/DxCache", "AMD shader cache"),
+    ].into_iter().map(|(relative, label)| (local.join(relative), label)).collect()
+}
+
+fn thumbnail_cache_files() -> Vec<Item> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
+    let root = local.join("Microsoft/Windows/Explorer");
+    let mut items = Vec::new();
+    if let Ok(entries) = fs::read_dir(root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+            let Ok(meta) = fs::symlink_metadata(&path) else { continue };
+            if meta.is_file() && !meta.file_type().is_symlink() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("db"))
+                && (name.starts_with("thumbcache_") || name.starts_with("iconcache_")) {
+                items.push(Item { path, size: meta.len(), group: "Windows thumbnail cache".into(), risk: Risk::Normal });
+            }
+        }
+    }
+    items
+}
+
+fn old_user_app_logs() -> Vec<Item> {
+    let Some(roaming) = std::env::var_os("APPDATA").map(PathBuf::from) else { return Vec::new() };
+    let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(30 * 24 * 60 * 60);
+    let roots = ["Discord/logs", "Slack/logs", "Code/logs", "Microsoft/Teams/logs"];
+    let mut items = Vec::new();
+    for relative in roots {
+        let root = roaming.join(relative);
+        if !root.is_dir() { continue; }
+        for entry in WalkDir::new(root).follow_links(false).into_iter().filter_map(Result::ok) {
+            if !entry.file_type().is_file() || !entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("log")) { continue; }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else { continue };
+            if meta.file_type().is_symlink() || !meta.modified().is_ok_and(|modified| modified < cutoff) { continue; }
+            items.push(Item { path: entry.path().to_path_buf(), size: meta.len(), group: "Old user app log".into(), risk: Risk::Warning });
+        }
+    }
+    items
+}
+
+fn protected_folder_size_report(english: bool) -> String {
+    let Some(windows_dir) = std::env::var_os("WINDIR").map(PathBuf::from) else {
+        return if english { "Windows directory was not found.".into() } else { "Không tìm thấy thư mục Windows.".into() };
+    };
+    let old_windows = windows_dir.parent().unwrap_or(&windows_dir).join("Windows.old");
+    let folders = [
+        (old_windows, "Windows.old"),
+        (windows_dir.join("WinSxS"), "WinSxS"),
+        (windows_dir.join("Installer"), "Installer"),
+    ];
+    let mut lines = Vec::new();
+    for (root, label) in folders {
+        let mut bytes = 0_u64;
+        let mut found = false;
+        if root.is_dir() {
+            found = true;
+            for entry in WalkDir::new(&root).follow_links(false).into_iter().filter_map(Result::ok) {
+                if entry.file_type().is_file() {
+                    if let Ok(meta) = entry.metadata() { bytes = bytes.saturating_add(meta.len()); }
+                }
+            }
+        }
+        lines.push(if found { format!("{label}: {}", format_size(bytes)) }
+            else if english { format!("{label}: not present") } else { format!("{label}: không tồn tại") });
+    }
+    lines.join("  •  ")
+}
+
 fn old_user_crash_dumps() -> Vec<Item> {
     let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) else { return Vec::new() };
     let root = local.join("CrashDumps");
@@ -149,11 +227,13 @@ fn old_user_crash_dumps() -> Vec<Item> {
 
 fn is_protected_system_path(path: &Path) -> bool {
     let candidate = path.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+    let components: Vec<String> = path.components().map(|component| component.as_os_str().to_string_lossy().to_ascii_lowercase()).collect();
     let protected_component = path.components().any(|component| {
         let component = component.as_os_str().to_string_lossy();
         ["Windows", "Program Files", "Program Files (x86)", "ProgramData", "System Volume Information", "$Recycle.Bin", "Recovery", "WindowsApps"]
             .iter().any(|name| component.eq_ignore_ascii_case(name))
-    });
+    }) || components.iter().any(|component| component == "windows.old")
+        || components.windows(2).any(|pair| pair[0] == "windows" && (pair[1] == "winsxs" || pair[1] == "installer"));
     protected_component || ["WINDIR", "SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramW6432", "ProgramData"]
         .iter()
         .filter_map(|name| std::env::var_os(name))
@@ -208,6 +288,8 @@ impl CleanerApp {
         let tx = self.tx.clone(); let folder = self.folder.clone(); let english = self.english;
         let scan_app_caches = self.scan_app_caches; let scan_dev_caches = self.scan_dev_caches;
         let scan_old_dumps = self.scan_old_dumps;
+        let scan_thumbnail_cache = self.scan_thumbnail_cache; let scan_shader_cache = self.scan_shader_cache;
+        let scan_old_app_logs = self.scan_old_app_logs;
         let cancel = self.cancel_scan.clone();
         thread::spawn(move || {
             let mut result = Vec::new();
@@ -244,6 +326,20 @@ impl CleanerApp {
             if scan_old_dumps && !cancel.load(Ordering::Relaxed) {
                 result.extend(old_user_crash_dumps());
                 if !english { for item in result.iter_mut().filter(|item| item.group == "Old app crash dump") { item.group = "Tệp dump ứng dụng cũ".into(); } }
+            }
+            if scan_thumbnail_cache && !cancel.load(Ordering::Relaxed) {
+                result.extend(thumbnail_cache_files());
+                if !english { for item in result.iter_mut().filter(|item| item.group == "Windows thumbnail cache") { item.group = "Cache ảnh thu nhỏ Windows".into(); } }
+            }
+            if scan_shader_cache {
+                for (path, label) in shader_cache_dirs() {
+                    if cancel.load(Ordering::Relaxed) { break; }
+                    collect_files(&path, if english { label } else { match label { "DirectX shader cache" => "Cache shader DirectX", "NVIDIA shader cache" => "Cache shader NVIDIA", _ => "Cache shader AMD" } }, &mut result, 0, &cancel);
+                }
+            }
+            if scan_old_app_logs && !cancel.load(Ordering::Relaxed) {
+                result.extend(old_user_app_logs());
+                if !english { for item in result.iter_mut().filter(|item| item.group == "Old user app log") { item.group = "Log ứng dụng cũ".into(); } }
             }
             if include_large && !cancel.load(Ordering::Relaxed) { if let Some(path) = folder { collect_files(&path, if english { "Large files" } else { "Tệp lớn" }, &mut result, LARGE_FILE_MIN, &cancel); } }
             let mut seen = HashSet::new();
@@ -285,6 +381,15 @@ impl CleanerApp {
             #[cfg(not(windows))] let msg = if english { "Recycle Bin is only available on Windows." } else { "Chức năng Thùng rác chỉ hoạt động trên Windows." }.to_string();
             let _ = tx.send(WorkerMsg::Emptied(msg));
         });
+    }
+
+    fn inspect_protected_folders(&mut self) {
+        if self.busy { return; }
+        self.busy = true;
+        self.status = if self.english { "Checking protected folder sizes…" } else { "Đang kiểm tra dung lượng thư mục được bảo vệ…" }.into();
+        let tx = self.tx.clone();
+        let english = self.english;
+        thread::spawn(move || { let _ = tx.send(WorkerMsg::Inspected(protected_folder_size_report(english))); });
     }
 }
 
@@ -344,7 +449,9 @@ impl eframe::App for CleanerApp {
             self.busy = false;
             match msg { WorkerMsg::Scan(items, status) => { self.scanning = false; self.items = items; self.selected.clear(); self.status = status; self.navigate(Page::Results); },
                 WorkerMsg::Deleted(n, status) => { self.status = status; if n > 0 { self.start_scan(false); } },
-                WorkerMsg::Emptied(status) => self.status = status }
+                WorkerMsg::Emptied(status) => self.status = status,
+                WorkerMsg::Inspected(report) => { self.protected_report = report; self.status = if self.english { "Protected folder size check complete." } else { "Đã kiểm tra dung lượng thư mục được bảo vệ." }.into(); }
+            }
         }
         egui::SidePanel::left("app-sidebar").resizable(false).exact_width(205.0)
             .frame(egui::Frame::new().fill(egui::Color32::from_rgb(26, 36, 56)).inner_margin(egui::Margin::same(16)))
@@ -447,14 +554,31 @@ impl eframe::App for CleanerApp {
                         ui.label(if self.english { "Installed global packages and NuGet's global package store are not scanned." } else { "Không quét package npm global đã cài hoặc kho package NuGet toàn cục." });
                     });
                     ui.add_space(8.0);
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.checkbox(&mut self.scan_old_dumps, if self.english { "Include app crash dumps older than 30 days" } else { "Quét tệp dump ứng dụng cũ hơn 30 ngày" });
-                        ui.label(if self.english { "Optional diagnostic files in your user profile. Deleting them removes crash details that could help troubleshoot an app." } else { "Tệp chẩn đoán tùy chọn trong hồ sơ người dùng. Xóa chúng sẽ mất thông tin có thể dùng để tìm lỗi ứng dụng." });
-                    });
+                    egui::ComboBox::from_label(if self.english { "Additional cleanup folders (optional)" } else { "Thư mục dọn dẹp bổ sung (tùy chọn)" })
+                        .selected_text(if self.english { "Choose extra cache and log groups" } else { "Chọn thêm nhóm cache và log" })
+                        .show_ui(ui, |ui| {
+                            ui.checkbox(&mut self.scan_thumbnail_cache, if self.english { "Windows thumbnail and icon cache" } else { "Cache ảnh thu nhỏ và biểu tượng Windows" });
+                            ui.checkbox(&mut self.scan_shader_cache, if self.english { "DirectX / NVIDIA / AMD shader caches" } else { "Cache shader DirectX / NVIDIA / AMD" });
+                            ui.checkbox(&mut self.scan_old_app_logs, if self.english { "Known app logs older than 30 days" } else { "Log ứng dụng đã biết, cũ hơn 30 ngày" });
+                            ui.checkbox(&mut self.scan_old_dumps, if self.english { "App crash dumps older than 30 days" } else { "Tệp dump ứng dụng cũ hơn 30 ngày" });
+                        });
+                    ui.label(if self.english { "Caches can be rebuilt. Old logs and crash dumps may contain useful troubleshooting details." } else { "Cache có thể được tạo lại. Log và dump cũ có thể chứa thông tin hữu ích để tìm lỗi." });
                     ui.add_space(8.0);
                     egui::Frame::group(ui.style()).show(ui, |ui| {
                         ui.strong(if self.english { "Always included" } else { "Luôn được quét" });
                         ui.label(if self.english { "User TEMP and browser profile caches. Windows, Program Files, ProgramData and .sys files are excluded." } else { "TEMP của người dùng và cache hồ sơ trình duyệt. Loại trừ Windows, Program Files, ProgramData và tệp .sys." });
+                    });
+                    ui.add_space(8.0);
+                    egui::Frame::group(ui.style()).show(ui, |ui| {
+                        let mut inspect = self.inspect_protected_folders;
+                        if ui.checkbox(&mut inspect, if self.english { "Inspect protected Windows folder sizes (read-only)" } else { "Kiểm tra dung lượng thư mục Windows được bảo vệ (chỉ đọc)" }).changed() {
+                            if inspect { self.confirm_protected_inspection = true; }
+                            else { self.inspect_protected_folders = false; self.protected_report.clear(); }
+                        }
+                        ui.colored_label(egui::Color32::from_rgb(190, 70, 45), egui::RichText::new(if self.english { "Warning: these folders cannot be cleaned by this app" } else { "Cảnh báo: ứng dụng không xóa các thư mục này" }).strong());
+                        ui.label(if self.english { "Windows.old, Windows\\WinSxS, and Windows\\Installer contain rollback, servicing, and installer data. This option only calculates their sizes; it never adds their files to scan results or deletion." } else { "Windows.old, Windows\\WinSxS và Windows\\Installer chứa dữ liệu khôi phục, bảo trì và cài đặt. Tùy chọn này chỉ tính dung lượng; không đưa tệp vào kết quả quét hoặc danh sách xóa." });
+                        if !self.protected_report.is_empty() { ui.small(&self.protected_report); }
+                        if self.inspect_protected_folders && ui.add_enabled(!self.busy, egui::Button::new(if self.english { "Check sizes now" } else { "Kiểm tra dung lượng" })).clicked() { self.inspect_protected_folders(); }
                     });
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
@@ -510,6 +634,14 @@ impl eframe::App for CleanerApp {
         if self.confirm_recycle { egui::Window::new(if self.english { "Empty Recycle Bin" } else { "Làm trống Thùng rác" }).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label(if self.english { "This permanently deletes everything currently in the Windows Recycle Bin." } else { "Thao tác này xóa vĩnh viễn toàn bộ nội dung Thùng rác của Windows." });
             ui.horizontal(|ui| { if ui.button(if self.english { "Cancel" } else { "Hủy" }).clicked() { self.confirm_recycle = false; } if ui.button(if self.english { "Empty permanently" } else { "Làm trống vĩnh viễn" }).clicked() { self.empty_recycle_bin(); } });
+        }); }
+        if self.confirm_protected_inspection { egui::Window::new(if self.english { "Protected folders warning" } else { "Cảnh báo thư mục được bảo vệ" }).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.colored_label(egui::Color32::from_rgb(190, 70, 45), egui::RichText::new(if self.english { "Windows.old, WinSxS, and Installer contain critical system data." } else { "Windows.old, WinSxS và Installer chứa dữ liệu hệ thống quan trọng." }).strong());
+            ui.label(if self.english { "The app will only calculate folder sizes. It will not scan files into cleanup results or delete anything. Use Windows Storage settings or supported servicing tools to manage these folders." } else { "Ứng dụng chỉ tính dung lượng thư mục. Không đưa tệp vào kết quả dọn dẹp và không xóa dữ liệu. Hãy dùng Cài đặt Bộ nhớ Windows hoặc công cụ bảo trì được hỗ trợ để quản lý các thư mục này." });
+            ui.horizontal(|ui| {
+                if ui.button(if self.english { "Cancel" } else { "Hủy" }).clicked() { self.confirm_protected_inspection = false; }
+                if ui.button(if self.english { "Continue with size check" } else { "Tiếp tục kiểm tra dung lượng" }).clicked() { self.confirm_protected_inspection = false; self.inspect_protected_folders = true; self.inspect_protected_folders(); }
+            });
         }); }
         if self.busy { ctx.request_repaint_after(std::time::Duration::from_millis(150)); }
     }
