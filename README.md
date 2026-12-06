@@ -27,6 +27,17 @@ cargo build --release
 
 Chương trình nằm tại `target/release/windows-cleaner.exe`; bản cập nhật mới nhất được đặt trong `dist/windows-cleaner-userdata.exe`. Không cần cài đặt; có thể chép tệp `.exe` sang vị trí khác để chạy. Lần biên dịch đầu cần tải các crate từ crates.io.
 
+## Phát hành trên GitHub
+
+GitHub Actions tự biên dịch bản portable và đính kèm `windows-cleaner.exe` vào GitHub Release mỗi khi đẩy một tag phiên bản dạng `v*`, ví dụ:
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
+Workflow chạy trên Windows và dùng `Cargo.lock` để khóa phiên bản thư viện.
+
 ## Giới hạn hiện tại
 
 - Cache quét theo đường dẫn hồ sơ mặc định của Chrome/Edge và các hồ sơ Firefox; hồ sơ Chromium tùy chỉnh chưa tự phát hiện.
