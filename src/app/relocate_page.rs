@@ -146,6 +146,35 @@ impl CleanerApp {
         self.relocate_loaded = false;
     }
 
+    pub(super) fn caches_set(&mut self, results: Vec<(DevCache, Result<u64, i32>)>) {
+        let english = self.english;
+        let entries: Vec<_> = results
+            .iter()
+            .filter_map(|(cache, result)| {
+                let freed = *result.as_ref().ok()?;
+                let path = cache.current_path().map(|path| path.display().to_string()).unwrap_or_default();
+                Some(history::Entry::now(history::Action::Setting, freed, cache.name(), path))
+            })
+            .collect();
+        let _ = history::append(&entries);
+        self.history_loaded = false;
+        let freed: u64 = results.iter().filter_map(|(_, result)| result.as_ref().ok()).sum();
+        let failed: Vec<&str> = results.iter().filter(|(_, result)| result.is_err()).map(|(cache, _)| cache.name()).collect();
+        let moved = results.len() - failed.len();
+        let mut text = if english {
+            format!("Moved {moved} caches. Freed {} at the old locations. Reopen terminals and IDEs to apply.", format_size(freed))
+        } else {
+            format!("Đã chuyển {moved} cache. Đã giải phóng {} ở vị trí cũ. Hãy mở lại terminal và IDE để áp dụng.", format_size(freed))
+        };
+        if !failed.is_empty() {
+            text.push_str(if english { " Could not change: " } else { " Không đổi được: " });
+            text.push_str(&failed.join(", "));
+        }
+        self.say(if failed.is_empty() { Tone::Success } else { Tone::Warning }, text);
+        self.drives = platform::drives();
+        self.relocate_loaded = false;
+    }
+
     pub(super) fn relocate_page(&mut self, ui: &mut egui::Ui) {
         page_header(
             ui,
@@ -242,6 +271,29 @@ impl CleanerApp {
             ))
             .color(MUTED),
         );
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            let total: u64 = self.cache_infos.iter().map(|info| info.size).sum();
+            let label = if english {
+                format!("Move all caches… ({})", format_size(total))
+            } else {
+                format!("Chuyển tất cả cache… ({})", format_size(total))
+            };
+            if ui.add_enabled(idle && !self.cache_infos.is_empty(), primary_button(label)).clicked() {
+                if let Some(parent) = rfd::FileDialog::new().pick_folder() {
+                    self.dialog = Some(Dialog::CacheAll { parent, delete_old: true });
+                }
+            }
+            ui.label(
+                RichText::new(tr(
+                    english,
+                    "Mỗi cache vào một thư mục con riêng, ví dụ D:\\DevCache\\npm-cache.",
+                    "Each cache goes to its own subfolder, for example D:\\DevCache\\npm-cache.",
+                ))
+                .small()
+                .color(MUTED),
+            );
+        });
         ui.add_space(6.0);
         let mut cache_action: Option<(DevCache, Option<PathBuf>)> = None;
         card(ui, |ui| {
@@ -434,6 +486,64 @@ impl CleanerApp {
                     });
                 } else if !close {
                     self.dialog = Some(Dialog::Cache { cache, target, delete_old });
+                }
+            }
+            Some(Dialog::CacheAll { parent, mut delete_old }) => {
+                let old_size: u64 = self.cache_infos.iter().map(|info| info.size).sum();
+                let response = egui::Modal::new(egui::Id::unique("confirm-cache-all")).frame(dialog_frame()).show(ctx, |ui| {
+                    ui.set_width(520.0);
+                    ui.label(RichText::new(tr(english, "Chuyển tất cả cache?", "Move all caches?")).size(20.0).strong().color(TEXT));
+                    ui.add_space(4.0);
+                    egui::Grid::new("cache-all-detail").num_columns(3).spacing([12.0, 6.0]).show(ui, |ui| {
+                        for cache in DevCache::ALL {
+                            ui.label(RichText::new(cache.name()).strong().color(TEXT));
+                            ui.label(RichText::new(cache.env_var()).monospace().small().color(MUTED));
+                            ui.label(parent.join(cache.folder_name()).display().to_string());
+                            ui.end_row();
+                        }
+                    });
+                    ui.add_space(4.0);
+                    let label = if english {
+                        format!("Delete the caches at the old locations ({})", format_size(old_size))
+                    } else {
+                        format!("Xóa cache ở vị trí cũ ({})", format_size(old_size))
+                    };
+                    ui.checkbox(&mut delete_old, label);
+                    notice(
+                        ui,
+                        Tone::Info,
+                        tr(
+                            english,
+                            "Mở lại terminal, IDE và công cụ build để áp dụng vị trí mới.",
+                            "Reopen terminals, IDEs and build tools for the new location to apply.",
+                        ),
+                    );
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(secondary_button(tr(english, "Hủy", "Cancel"))).clicked() {
+                            close = true;
+                        }
+                        if ui.add(primary_button(tr(english, "Chuyển tất cả", "Move all"))).clicked() {
+                            confirmed = true;
+                        }
+                    });
+                });
+                if response.should_close() {
+                    close = true;
+                }
+                if confirmed {
+                    self.spawn(Job::SetCache, move || {
+                        let results = DevCache::ALL
+                            .into_iter()
+                            .map(|cache| {
+                                let target = parent.join(cache.folder_name());
+                                (cache, relocate::set_cache_location(cache, Some(&target), delete_old))
+                            })
+                            .collect();
+                        WorkerMsg::CachesSet(results)
+                    });
+                } else if !close {
+                    self.dialog = Some(Dialog::CacheAll { parent, delete_old });
                 }
             }
             other => self.dialog = other,

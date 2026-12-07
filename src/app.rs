@@ -112,6 +112,7 @@ enum WorkerMsg {
     RelocateInfo(Vec<FolderInfo>, Vec<CacheInfo>),
     Moved(KnownFolder, Result<MoveReport, MoveError>),
     CacheSet(DevCache, Result<u64, i32>),
+    CachesSet(Vec<(DevCache, Result<u64, i32>)>),
     Estimates(Vec<Option<u64>>, Option<PathBuf>),
     AdminDone(Result<Vec<TaskResult>, admin::RunError>),
     DockerUsage(Result<Vec<docker::Usage>, docker::DockerError>),
@@ -153,10 +154,25 @@ enum Tone {
 }
 
 enum Dialog {
-    Delete { acknowledged: bool, recycle: bool },
+    Delete {
+        acknowledged: bool,
+        recycle: bool,
+    },
     Recycle(Option<RecycleBinInfo>),
-    Move { folder: KnownFolder, target: PathBuf },
-    Cache { cache: DevCache, target: Option<PathBuf>, delete_old: bool },
+    Move {
+        folder: KnownFolder,
+        target: PathBuf,
+    },
+    Cache {
+        cache: DevCache,
+        target: Option<PathBuf>,
+        delete_old: bool,
+    },
+    /// Move every developer cache into its own subfolder of `parent`.
+    CacheAll {
+        parent: PathBuf,
+        delete_old: bool,
+    },
     Admin,
     ClearHistory,
     ProtectedInspection,
@@ -407,10 +423,10 @@ impl CleanerApp {
             last_scan: None,
             app_caches: false,
             dev_caches: false,
-            old_dumps: false,
-            thumbnail_cache: false,
-            shader_cache: false,
-            app_logs: false,
+            old_dumps: true,
+            thumbnail_cache: true,
+            shader_cache: true,
+            app_logs: true,
             inspect_protected: false,
             protected_sizes: Vec::new(),
             temp_min_age_days: 1,
@@ -567,6 +583,7 @@ impl CleanerApp {
                 }
                 WorkerMsg::Moved(folder, result) => self.moved(folder, result),
                 WorkerMsg::CacheSet(cache, result) => self.cache_set(cache, result),
+                WorkerMsg::CachesSet(results) => self.caches_set(results),
                 WorkerMsg::Estimates(estimates, windows_old) => {
                     self.win_estimates = Some(estimates);
                     self.windows_old = windows_old;
@@ -1019,8 +1036,16 @@ impl CleanerApp {
             ui.add_space(10.0);
             let english = self.english;
             card(ui, |ui| {
+                let chosen = [self.thumbnail_cache, self.shader_cache, self.app_logs, self.old_dumps].into_iter().filter(|on| *on).count();
+                let summary = if english {
+                    format!("Additional cleanup folders ({chosen}/4 selected)")
+                } else {
+                    format!("Thư mục dọn dẹp bổ sung (đã chọn {chosen}/4)")
+                };
                 egui::ComboBox::from_id_salt("additional-cleanup-folders")
-                    .selected_text(self.t("Thư mục dọn dẹp bổ sung (tùy chọn)", "Additional cleanup folders (optional)"))
+                    .selected_text(summary)
+                    // Stay open while ticking several boxes; close on a click outside.
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                     .show_ui(ui, |ui| {
                         ui.checkbox(&mut self.thumbnail_cache, tr(english, "Cache ảnh thu nhỏ và biểu tượng Windows", "Windows thumbnail and icon cache"));
                         ui.checkbox(&mut self.shader_cache, tr(english, "Cache shader DirectX / NVIDIA / AMD", "DirectX / NVIDIA / AMD shader caches"));
@@ -1325,7 +1350,7 @@ impl CleanerApp {
 
     fn dialogs(&mut self, ctx: &egui::Context) {
         match &self.dialog {
-            Some(Dialog::Move { .. } | Dialog::Cache { .. }) => return self.relocate_dialog(ctx),
+            Some(Dialog::Move { .. } | Dialog::Cache { .. } | Dialog::CacheAll { .. }) => return self.relocate_dialog(ctx),
             Some(Dialog::Admin) => return self.windows_dialog(ctx),
             Some(Dialog::ClearHistory) => return self.history_dialog(ctx),
             Some(Dialog::Docker | Dialog::Compact) => return self.containers_dialog(ctx),

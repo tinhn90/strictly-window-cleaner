@@ -11,7 +11,7 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 - Scan the current user's temporary folder (`%TEMP%`) and supported browser caches for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, and Firefox. Only temporary files left unchanged for at least 1 day (adjustable to 3, 7, or 30 days) are offered, so files an installer or running app still needs are left alone.
 - Optionally scan known user-data caches for Discord, Slack, Microsoft Teams, and Visual Studio Code.
 - Optionally scan selected developer caches, including npm, Yarn, Python pip, and the .NET HTTP cache.
-- Optionally scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, and old app crash dumps.
+- Also scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, and old app crash dumps. All four are selected by default and can be turned off in Scan options.
 - Find large files (100 MB, 250 MB, 500 MB, 1 GB, or 5 GB and up) in a folder you choose. This search is separate from the cache cleanup.
 - Watch scan progress live and stop a scan at any time.
 - Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
@@ -38,7 +38,7 @@ Every item is listed in the results so you choose what to delete.
 ### Move data to another drive
 
 - Move Desktop, Documents, Downloads, Pictures, Music, and Videos through the Windows Known Folder API, the same mechanism as Properties › Location. The app checks free space, copies everything, switches the folder in Windows, and only then removes the old copy. If any step fails, nothing changes and the partial copy is removed. Folders backed up by OneDrive must have OneDrive folder backup turned off first. Moved folders can be restored to their default location.
-- Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache.
+- Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache. **Move all caches** moves every one at once, each into its own subfolder of the folder you pick (for example `D:\DevCache\npm-cache`).
 - The whole `AppData` folder is never moved. Windows does not support moving it, and doing so breaks apps, Windows updates, and Store apps.
 
 ### Windows cleanup (administrator)
