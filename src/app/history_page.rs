@@ -5,7 +5,7 @@ use history::Action;
 
 fn action_color(action: Action) -> Color32 {
     match action {
-        Action::Deleted | Action::WindowsCleanup => SUCCESS,
+        Action::Deleted | Action::WindowsCleanup | Action::Docker | Action::Compacted => SUCCESS,
         Action::Recycled | Action::Moved | Action::Setting => ACCENT,
         Action::Failed => DANGER,
     }
@@ -27,8 +27,12 @@ impl CleanerApp {
             self.history_entries = history::read_recent(2000);
             self.history_loaded = true;
         }
-        let freed: u64 =
-            self.history_entries.iter().filter(|e| matches!(e.action, Action::Deleted | Action::WindowsCleanup)).map(|e| e.size).sum();
+        let freed: u64 = self
+            .history_entries
+            .iter()
+            .filter(|e| matches!(e.action, Action::Deleted | Action::WindowsCleanup | Action::Docker | Action::Compacted))
+            .map(|e| e.size)
+            .sum();
         ui.horizontal(|ui| {
             let summary = if english {
                 format!("{} entries • {} freed", self.history_entries.len(), format_size(freed))

@@ -11,7 +11,7 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 - Scan the current user's temporary folder (`%TEMP%`) and supported browser caches for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, and Firefox. Only temporary files left unchanged for at least 1 day (adjustable to 3, 7, or 30 days) are offered, so files an installer or running app still needs are left alone.
 - Optionally scan known user-data caches for Discord, Slack, Microsoft Teams, and Visual Studio Code.
 - Optionally scan selected developer caches, including npm, Yarn, Python pip, and the .NET HTTP cache.
-- Optionally scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, and old app crash dumps.
+- Also scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, and old app crash dumps. All four are selected by default and can be turned off in Scan options.
 - Find large files (100 MB, 250 MB, 500 MB, 1 GB, or 5 GB and up) in a folder you choose. This search is separate from the cache cleanup.
 - Watch scan progress live and stop a scan at any time.
 - Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
@@ -32,12 +32,13 @@ Every item is listed in the results so you choose what to delete.
 
 - Build output and dependencies in projects not changed for a chosen time (30, 90, 180, or 365 days, or any age). A folder is only recognized next to its project file: `node_modules` and `.next` (package.json), `target` (Cargo.toml), `bin` and `obj` (.csproj, .fsproj, .vbproj), `build` and `.gradle` (Gradle), Python virtual environments (pyvenv.cfg), and `__pycache__`. The scan never looks inside these folders or inside `.git`.
 - Global caches, one row each: npm, Yarn, pip, NuGet HTTP cache and global packages, Gradle, Maven, Cargo downloads (installed tools in `.cargo\bin` are kept), and the Go build cache. Custom locations set through each tool's environment variable are honored.
-- WSL and Docker Desktop `.vhdx` disks are listed with instructions for shrinking them. They are never deleted.
+- Docker cleanup with Docker's own `prune` commands, after a `docker system df` overview: stopped containers, dangling images, and build cache are selected by default; all unused images and unused volumes must be chosen explicitly, and volumes come with a data-loss warning. Docker Desktop (or Docker Engine) must be running.
+- Compact WSL and Docker Desktop `.vhdx` disks, which grow but never shrink by themselves. The app can first run `fstrim` in each WSL distribution, then runs `wsl --shutdown`, skips disks still in use, and asks for administrator rights only for the compaction itself. An elevated copy of the app attaches each disk read-only with Windows' `diskpart`, runs `compact vdisk`, and detaches it. It only accepts disks it finds itself in the WSL and Docker folders. Nothing inside the disks is deleted.
 
 ### Move data to another drive
 
 - Move Desktop, Documents, Downloads, Pictures, Music, and Videos through the Windows Known Folder API, the same mechanism as Properties › Location. The app checks free space, copies everything, switches the folder in Windows, and only then removes the old copy. If any step fails, nothing changes and the partial copy is removed. Folders backed up by OneDrive must have OneDrive folder backup turned off first. Moved folders can be restored to their default location.
-- Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache.
+- Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache. **Move all caches** moves every one at once, each into its own subfolder of the folder you pick (for example `D:\DevCache\npm-cache`).
 - The whole `AppData` folder is never moved. Windows does not support moving it, and doing so breaks apps, Windows updates, and Store apps.
 
 ### Windows cleanup (administrator)
@@ -113,6 +114,8 @@ Source layout:
 | `src/analyzer.rs` | Disk usage analysis |
 | `src/relocate.rs` | Moving user folders and caches |
 | `src/admin.rs` | Windows cleanup tasks and the elevated helper |
+| `src/docker.rs` | Docker cleanup through `docker … prune` |
+| `src/vdisk.rs` | Compacting WSL/Docker virtual disks (elevated `diskpart`) |
 | `src/history.rs` | Cleanup history (CSV) |
 | `src/platform.rs` | Windows API calls |
 | `src/app.rs`, `src/app/*.rs` | User interface, one file per page |
@@ -147,6 +150,7 @@ This software is provided "as is", without warranty of any kind, express or impl
 - **You decide what is removed.** The app only lists items and suggests a review level. Nothing is deleted, moved, or changed until you select it and confirm. Review levels such as "Safe" are guidance, not a guarantee that an item is unneeded.
 - **Deleted data may be unrecoverable.** Permanently deleted files do not go to the Recycle Bin. Back up important data before cleaning, moving folders, or running Windows cleanup.
 - **Clearing caches has side effects.** Apps and tools may run slower the first time afterwards and download data again. Deleting build folders means projects must be rebuilt, and deleting virtual environments or global packages means they must be reinstalled.
+- **Docker and virtual disks.** Removing Docker volumes deletes the data in them, such as databases, for good. Compacting a virtual disk shuts down WSL and needs the disk to be closed. Interrupting it (power loss, forced shutdown) can damage the disk, so back up important WSL data first (`wsl --export`).
 - **Windows cleanup runs with administrator rights.** Component store cleanup (DISM) makes installed updates impossible to uninstall. Changes to system folders cannot be undone by this app.
 - **Moving user folders changes Windows settings.** Some apps may keep old paths until they are restarted or until you sign out and back in. If the destination drive is removed or its letter changes, the moved folders become unavailable until the drive is back.
 - **No affiliation.** This is an independent project. It is not affiliated with, endorsed by, or supported by Microsoft or by the makers of any app or tool it mentions. All product names are trademarks of their owners.
@@ -159,6 +163,7 @@ Phần mềm được cung cấp "nguyên trạng", không kèm bất kỳ bảo
 - **Bạn là người quyết định.** Ứng dụng chỉ liệt kê và gợi ý mức đánh giá. Không có gì bị xóa, chuyển hoặc thay đổi cho đến khi bạn chọn và xác nhận. Nhãn như "An toàn" chỉ là gợi ý, không phải cam kết rằng mục đó không còn cần thiết.
 - **Dữ liệu đã xóa có thể không khôi phục được.** Tệp bị xóa vĩnh viễn không vào Thùng rác. Hãy sao lưu dữ liệu quan trọng trước khi dọn, chuyển thư mục hoặc dọn Windows.
 - **Xóa cache có tác dụng phụ.** Ứng dụng có thể chạy chậm hơn ở lần đầu và phải tải lại dữ liệu. Xóa thư mục build thì phải build lại dự án; xóa môi trường ảo hoặc gói toàn cục thì phải cài lại.
+- **Docker và ổ đĩa ảo.** Xóa volume Docker là mất vĩnh viễn dữ liệu bên trong, ví dụ cơ sở dữ liệu. Thu nhỏ ổ ảo sẽ tắt WSL và cần ổ không được ứng dụng nào mở. Nếu bị gián đoạn (mất điện, tắt máy đột ngột) ổ có thể hỏng, nên hãy sao lưu dữ liệu WSL quan trọng trước (`wsl --export`).
 - **Dọn Windows chạy với quyền quản trị.** Dọn kho thành phần (DISM) khiến không gỡ được các bản cập nhật đã cài. Ứng dụng không thể hoàn tác các thay đổi trong thư mục hệ thống.
 - **Chuyển thư mục cá nhân sẽ thay đổi cài đặt Windows.** Một số ứng dụng có thể vẫn dùng đường dẫn cũ cho tới khi khởi động lại hoặc đăng xuất/đăng nhập lại. Nếu ổ đích bị rút ra hoặc đổi ký tự ổ, các thư mục đã chuyển sẽ không dùng được cho tới khi ổ được gắn lại.
 - **Không liên kết.** Đây là dự án độc lập, không liên kết, không được Microsoft hay nhà phát triển của bất kỳ ứng dụng, công cụ nào được nhắc tới bảo trợ hoặc hỗ trợ. Mọi tên sản phẩm là nhãn hiệu của chủ sở hữu tương ứng.

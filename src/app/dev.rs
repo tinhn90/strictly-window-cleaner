@@ -1,4 +1,4 @@
-//! "For developers" page: build folders in old projects, global caches, WSL/Docker disks.
+//! "For developers" page: build folders in old projects, global caches, Docker and WSL/Docker disks.
 
 use super::*;
 
@@ -97,71 +97,8 @@ impl CleanerApp {
         });
         ui.add_space(12.0);
 
-        card(ui, |ui| {
-            ui.label(RichText::new(tr(english, "Ổ đĩa ảo WSL và Docker", "WSL and Docker virtual disks")).size(18.0).strong().color(TEXT));
-            ui.label(
-                RichText::new(tr(
-                    english,
-                    "Tệp .vhdx của WSL và Docker Desktop chỉ phình to, không tự co lại. Ứng dụng chỉ liệt kê để bạn biết — không xóa, vì đó là dữ liệu Linux của bạn.",
-                    "WSL and Docker Desktop .vhdx files only grow; they never shrink by themselves. They are listed for information only — never deleted, since they hold your Linux data.",
-                ))
-                .color(MUTED),
-            );
-            ui.add_space(4.0);
-            if ui.add(secondary_button(tr(english, "Tìm ổ đĩa ảo", "Find virtual disks"))).clicked() {
-                self.virtual_disks = Some(scan::virtual_disks());
-            }
-            match &self.virtual_disks {
-                Some(disks) if disks.is_empty() => {
-                    ui.label(RichText::new(tr(english, "Không tìm thấy ổ đĩa ảo nào.", "No virtual disks found.")).color(MUTED));
-                }
-                Some(disks) => {
-                    let mut reveal = None;
-                    for (path, size) in disks {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([80.0, 20.0], egui::Label::new(RichText::new(format_size(*size)).strong().color(TEXT)));
-                            ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(MUTED)).truncate());
-                            if platform::CAN_REVEAL
-                                && ui
-                                    .add(egui::Button::new(RichText::new(tr(english, "Mở", "Open")).small().color(ACCENT)).frame(false))
-                                    .clicked()
-                            {
-                                reveal = Some(path.clone());
-                            }
-                        });
-                    }
-                    if let Some(path) = reveal {
-                        platform::reveal_in_explorer(&path);
-                    }
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new(tr(
-                            english,
-                            "Cách thu nhỏ (chạy trong PowerShell với quyền quản trị):",
-                            "How to shrink them (in an administrator PowerShell):",
-                        ))
-                        .strong()
-                        .color(TEXT),
-                    );
-                    for line in [
-                        "wsl --shutdown",
-                        "Optimize-VHD -Path \"<đường dẫn .vhdx>\" -Mode Full   (Hyper-V)",
-                        "diskpart › select vdisk file=\"<.vhdx>\" › attach vdisk readonly › compact vdisk › detach vdisk",
-                    ] {
-                        ui.label(RichText::new(line).monospace().small().color(MUTED));
-                    }
-                    ui.label(
-                        RichText::new(tr(
-                            english,
-                            "Docker Desktop: Troubleshoot › Clean / Purge data, hoặc chạy docker system prune.",
-                            "Docker Desktop: Troubleshoot › Clean / Purge data, or run docker system prune.",
-                        ))
-                        .small()
-                        .color(MUTED),
-                    );
-                }
-                None => {}
-            }
-        });
+        self.docker_card(ui);
+        ui.add_space(12.0);
+        self.vdisk_card(ui);
     }
 }

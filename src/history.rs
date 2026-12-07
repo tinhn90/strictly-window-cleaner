@@ -18,6 +18,8 @@ pub enum Action {
     WindowsCleanup,
     Moved,
     Setting,
+    Docker,
+    Compacted,
 }
 
 impl Action {
@@ -29,6 +31,8 @@ impl Action {
             Action::WindowsCleanup => "windows-cleanup",
             Action::Moved => "moved",
             Action::Setting => "setting",
+            Action::Docker => "docker",
+            Action::Compacted => "compacted",
         }
     }
 
@@ -40,6 +44,8 @@ impl Action {
             "windows-cleanup" => Action::WindowsCleanup,
             "moved" => Action::Moved,
             "setting" => Action::Setting,
+            "docker" => Action::Docker,
+            "compacted" => Action::Compacted,
             _ => return None,
         })
     }
@@ -52,6 +58,8 @@ impl Action {
             Action::WindowsCleanup => ("Dọn Windows", "Windows cleanup"),
             Action::Moved => ("Đã chuyển", "Moved"),
             Action::Setting => ("Đổi cài đặt", "Setting"),
+            Action::Docker => ("Dọn Docker", "Docker cleanup"),
+            Action::Compacted => ("Thu nhỏ ổ ảo", "Disk compacted"),
         };
         if english {
             en
