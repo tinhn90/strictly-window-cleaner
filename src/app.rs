@@ -1,5 +1,6 @@
 //! User interface. Each extra page lives in its own submodule.
 
+mod containers;
 mod dev;
 mod history_page;
 mod relocate_page;
@@ -8,10 +9,11 @@ mod windows;
 
 use crate::{
     admin::{self, TaskResult},
-    analyzer, history,
+    analyzer, docker, history,
     platform::{self, DriveInfo, EmptyOutcome, KnownFolder, RecycleBinInfo},
     relocate::{self, DevCache, MoveError, MoveReport},
     scan::{self, format_size, DeleteReport, DeleteTarget, Item, Progress, Risk, ScanRequest, ScanResult},
+    vdisk::{self, CompactResult},
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -78,6 +80,9 @@ enum Job {
     Move,
     SetCache,
     Admin,
+    DockerCheck,
+    DockerClean,
+    Compact,
 }
 
 /// A user folder (Documents, Downloads, …) as shown on the "Move data" page.
@@ -109,6 +114,9 @@ enum WorkerMsg {
     CacheSet(DevCache, Result<u64, i32>),
     Estimates(Vec<Option<u64>>, Option<PathBuf>),
     AdminDone(Result<Vec<TaskResult>, admin::RunError>),
+    DockerUsage(Result<Vec<docker::Usage>, docker::DockerError>),
+    DockerCleaned(Vec<docker::TaskResult>, Result<Vec<docker::Usage>, docker::DockerError>),
+    Compacted(Vec<String>, Result<Vec<CompactResult>, admin::RunError>),
 }
 
 /// Last outcome shown in the status bar. Rendered in the current language.
@@ -152,6 +160,8 @@ enum Dialog {
     Admin,
     ClearHistory,
     ProtectedInspection,
+    Docker,
+    Compact,
 }
 
 pub struct CleanerApp {
@@ -201,6 +211,12 @@ pub struct CleanerApp {
     dev_age_days: u64,
     dev_folder: Option<PathBuf>,
     virtual_disks: Option<Vec<(PathBuf, u64)>>,
+    vdisk_selected: Vec<bool>,
+    vdisk_fstrim: bool,
+    vdisk_results: Vec<CompactResult>,
+    docker_usage: Option<Result<Vec<docker::Usage>, docker::DockerError>>,
+    docker_selected: [bool; 5],
+    docker_results: Vec<docker::TaskResult>,
     // History page.
     history_entries: Vec<history::Entry>,
     history_loaded: bool,
@@ -419,6 +435,12 @@ impl CleanerApp {
             dev_age_days: 30,
             dev_folder: None,
             virtual_disks: None,
+            vdisk_selected: Vec::new(),
+            vdisk_fstrim: true,
+            vdisk_results: Vec::new(),
+            docker_usage: None,
+            docker_selected: docker::DockerTask::ALL.map(docker::DockerTask::default_selected),
+            docker_results: Vec::new(),
             history_entries: Vec::new(),
             history_loaded: false,
         }
@@ -550,6 +572,9 @@ impl CleanerApp {
                     self.windows_old = windows_old;
                 }
                 WorkerMsg::AdminDone(result) => self.admin_done(result),
+                WorkerMsg::DockerUsage(usage) => self.docker_usage = Some(usage),
+                WorkerMsg::DockerCleaned(results, usage) => self.docker_cleaned(results, usage),
+                WorkerMsg::Compacted(notes, result) => self.compacted(notes, result),
                 WorkerMsg::BinInfo(info) => match info {
                     Some(info) if info.items == 0 => self.status = Status::BinAlreadyEmpty,
                     _ if !cfg!(windows) => self.status = Status::BinUnsupported,
@@ -773,6 +798,9 @@ impl CleanerApp {
                             "Đang dọn với quyền quản trị… (DISM có thể mất nhiều phút)",
                             "Cleaning with administrator rights… (DISM can take several minutes)",
                         ),
+                        Job::DockerCheck => self.t("Đang hỏi Docker…", "Asking Docker…"),
+                        Job::DockerClean => self.t("Đang dọn Docker…", "Cleaning Docker…"),
+                        Job::Compact => self.t("Đang thu nhỏ ổ đĩa ảo…", "Compacting virtual disks…"),
                     };
                     ui.label(RichText::new(text).color(MUTED));
                 }
@@ -1300,6 +1328,7 @@ impl CleanerApp {
             Some(Dialog::Move { .. } | Dialog::Cache { .. }) => return self.relocate_dialog(ctx),
             Some(Dialog::Admin) => return self.windows_dialog(ctx),
             Some(Dialog::ClearHistory) => return self.history_dialog(ctx),
+            Some(Dialog::Docker | Dialog::Compact) => return self.containers_dialog(ctx),
             _ => {}
         }
         let Some(dialog) = &mut self.dialog else { return };

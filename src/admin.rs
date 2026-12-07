@@ -113,7 +113,7 @@ fn system_root() -> PathBuf {
     std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
 }
 
-fn system32(tool: &str) -> PathBuf {
+pub(crate) fn system32(tool: &str) -> PathBuf {
     system_root().join("System32").join(tool)
 }
 
@@ -202,7 +202,7 @@ pub fn clear_folder_contents(root: &Path, min_age: Option<Duration>) -> (u64, u6
 }
 
 #[cfg(windows)]
-fn run_hidden(program: &Path, args: &[&str]) -> Result<(), String> {
+pub(crate) fn run_hidden(program: &Path, args: &[&str]) -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let status = Command::new(program).args(args).creation_flags(CREATE_NO_WINDOW).status().map_err(|error| error.to_string())?;
@@ -214,7 +214,7 @@ fn run_hidden(program: &Path, args: &[&str]) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn run_hidden(program: &Path, args: &[&str]) -> Result<(), String> {
+pub(crate) fn run_hidden(program: &Path, args: &[&str]) -> Result<(), String> {
     let status = Command::new(program).args(args).status().map_err(|error| error.to_string())?;
     status.success().then_some(()).ok_or_else(|| format!("{} failed", program.display()))
 }
@@ -294,22 +294,38 @@ fn decode(text: &str) -> Vec<TaskResult> {
         .collect()
 }
 
+/// Opens the brand-new result file named after `--result`. Only a new file with the
+/// expected name is accepted, so the elevated copy can never be pointed at an existing
+/// file (or a link to one) and overwrite it.
+pub(crate) fn open_result_file(args: &[String]) -> Result<fs::File, i32> {
+    let result_path = args.iter().position(|arg| arg == ARG_RESULT).and_then(|i| args.get(i + 1)).map(PathBuf::from).ok_or(3)?;
+    let expected_name =
+        result_path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("swc-admin-") && name.ends_with(".txt"));
+    if !expected_name {
+        return Err(3);
+    }
+    fs::OpenOptions::new().write(true).create_new(true).open(&result_path).map_err(|_| 3)
+}
+
+pub(crate) fn write_result(mut file: fs::File, text: &str) -> i32 {
+    if std::io::Write::write_all(&mut file, text.as_bytes()).is_ok() {
+        0
+    } else {
+        2
+    }
+}
+
 /// Entry point of the elevated copy. Returns `None` when the arguments are not an
 /// admin request, so `main` starts the normal window instead.
 pub fn run_from_args(args: &[String]) -> Option<i32> {
     let position = args.iter().position(|arg| arg == ARG_TASKS)?;
     let tasks: Vec<WinTask> = args.get(position + 1)?.split(',').filter_map(WinTask::from_id).collect();
-    let result_path = args.iter().position(|arg| arg == ARG_RESULT).and_then(|i| args.get(i + 1)).map(PathBuf::from)?;
-    // Only write a brand-new file with the expected name, so the elevated copy can never
-    // be pointed at an existing file (or a link to one) and overwrite it.
-    let expected_name =
-        result_path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("swc-admin-") && name.ends_with(".txt"));
-    if !expected_name {
-        return Some(3);
-    }
-    let Ok(mut file) = fs::OpenOptions::new().write(true).create_new(true).open(&result_path) else { return Some(3) };
+    let file = match open_result_file(args) {
+        Ok(file) => file,
+        Err(code) => return Some(code),
+    };
     let results: Vec<TaskResult> = tasks.into_iter().map(run_task).collect();
-    Some(if std::io::Write::write_all(&mut file, encode(&results).as_bytes()).is_ok() { 0 } else { 2 })
+    Some(write_result(file, &encode(&results)))
 }
 
 #[derive(Debug)]
@@ -318,21 +334,27 @@ pub enum RunError {
     Failed(String),
 }
 
-/// Runs the tasks in an elevated copy of the app and waits for the results.
-pub fn run_elevated(tasks: &[WinTask]) -> Result<Vec<TaskResult>, RunError> {
+/// Starts an elevated copy of the app with `arguments` plus a fresh result file,
+/// waits for it, and returns what it wrote.
+pub(crate) fn launch_elevated(arguments: &str) -> Result<String, RunError> {
     let stamp = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     let result_path = std::env::temp_dir().join(format!("swc-admin-{}-{stamp}.txt", std::process::id()));
-    let ids: Vec<&str> = tasks.iter().map(|task| task.id()).collect();
-    let arguments = format!("{ARG_TASKS} {} {ARG_RESULT} \"{}\"", ids.join(","), result_path.display());
+    let arguments = format!("{arguments} {ARG_RESULT} \"{}\"", result_path.display());
     match crate::platform::run_self_as_admin(&arguments) {
         Err(crate::platform::RunAsError::Cancelled) => Err(RunError::Cancelled),
         Err(crate::platform::RunAsError::Failed(code)) => Err(RunError::Failed(format!("0x{:08X}", code as u32))),
         Ok(_) => {
             let text = fs::read_to_string(&result_path).map_err(|error| RunError::Failed(error.to_string()))?;
             let _ = fs::remove_file(&result_path);
-            Ok(decode(&text))
+            Ok(text)
         }
     }
+}
+
+/// Runs the tasks in an elevated copy of the app and waits for the results.
+pub fn run_elevated(tasks: &[WinTask]) -> Result<Vec<TaskResult>, RunError> {
+    let ids: Vec<&str> = tasks.iter().map(|task| task.id()).collect();
+    launch_elevated(&format!("{ARG_TASKS} {}", ids.join(","))).map(|text| decode(&text))
 }
 
 #[cfg(test)]
