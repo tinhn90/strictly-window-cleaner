@@ -91,6 +91,16 @@ impl CleanerApp {
                 .color(MUTED),
             );
             ui.add_space(4.0);
+            notice(
+                ui,
+                Tone::Warning,
+                tr(
+                    english,
+                    "Cũng liệt kê model AI đã tải: Ollama (~/.ollama/models), Hugging Face (~/.cache/huggingface/hub) và LM Studio. Mỗi model thường nặng vài GB đến vài chục GB; sau khi xóa phải tải lại khi dùng (nhóm \"Nên xem lại\").",
+                    "Also lists downloaded AI models: Ollama (~/.ollama/models), Hugging Face (~/.cache/huggingface/hub) and LM Studio. Each model is often several to tens of GB; once deleted it must be downloaded again (shown as \"Review\").",
+                ),
+            );
+            ui.add_space(4.0);
             if ui.add_enabled(idle, primary_button(tr(english, "Quét cache", "Scan caches"))).clicked() {
                 self.start_scan(ScanRequest::DevCaches);
             }

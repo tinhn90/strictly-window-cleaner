@@ -1,15 +1,21 @@
 //! User interface. Each extra page lives in its own submodule.
 
+mod apps_page;
+mod compress_page;
 mod containers;
 mod dev;
 mod history_page;
+mod onedrive_card;
 mod relocate_page;
 mod space;
 mod windows;
 
 use crate::{
     admin::{self, TaskResult},
-    analyzer, docker, history,
+    analyzer,
+    apps::InstalledApp,
+    compress::{self, CompressResult, FolderStats},
+    docker, history, onedrive,
     platform::{self, DriveInfo, EmptyOutcome, KnownFolder, RecycleBinInfo},
     relocate::{self, DevCache, MoveError, MoveReport},
     scan::{self, format_size, DeleteReport, DeleteTarget, Item, Progress, Risk, ScanRequest, ScanResult},
@@ -32,6 +38,7 @@ use std::{
 const MB: u64 = 1024 * 1024;
 const LARGE_FILE_THRESHOLDS: [u64; 5] = [100 * MB, 250 * MB, 500 * MB, 1024 * MB, 5 * 1024 * MB];
 const TEMP_AGE_CHOICES: [u64; 4] = [1, 3, 7, 30];
+const DUPLICATE_THRESHOLDS: [u64; 4] = [MB, 10 * MB, 100 * MB, 1024 * MB];
 
 // Palette.
 const ACCENT: Color32 = Color32::from_rgb(64, 104, 232);
@@ -62,6 +69,8 @@ enum Page {
     Windows,
     Results,
     Space,
+    Compress,
+    Apps,
     Relocate,
     History,
     Options,
@@ -83,6 +92,9 @@ enum Job {
     DockerCheck,
     DockerClean,
     Compact,
+    CompressFolder,
+    LoadApps,
+    OneDrive,
 }
 
 /// A user folder (Documents, Downloads, …) as shown on the "Move data" page.
@@ -118,6 +130,12 @@ enum WorkerMsg {
     DockerUsage(Result<Vec<docker::Usage>, docker::DockerError>),
     DockerCleaned(Vec<docker::TaskResult>, Result<Vec<docker::Usage>, docker::DockerError>),
     Compacted(Vec<String>, Result<Vec<CompactResult>, admin::RunError>),
+    FolderMeasured(PathBuf, FolderStats),
+    FolderCompressed(PathBuf, compress::Mode, Result<CompressResult, admin::RunError>),
+    AppsLoaded(Vec<InstalledApp>),
+    /// OneDrive folders with the bytes and files stored on this PC.
+    OneDriveSizes(Vec<(PathBuf, u64, u64)>),
+    OneDriveFreed(PathBuf, u64, Result<(), String>),
 }
 
 /// Last outcome shown in the status bar. Rendered in the current language.
@@ -178,6 +196,9 @@ enum Dialog {
     ProtectedInspection,
     Docker,
     Compact,
+    CompressFolder(compress::Mode),
+    Uninstall(InstalledApp),
+    OneDrive(PathBuf),
 }
 
 pub struct CleanerApp {
@@ -198,11 +219,14 @@ pub struct CleanerApp {
     thumbnail_cache: bool,
     shader_cache: bool,
     app_logs: bool,
+    old_installers: bool,
     inspect_protected: bool,
     protected_sizes: Vec<(String, u64, bool)>,
     temp_min_age_days: u64,
     large_min_size: u64,
     folder: Option<PathBuf>,
+    duplicate_min_size: u64,
+    duplicate_folder: Option<PathBuf>,
     // Background work.
     job: Option<Job>,
     progress: Arc<Progress>,
@@ -218,8 +242,16 @@ pub struct CleanerApp {
     folder_infos: Vec<FolderInfo>,
     cache_infos: Vec<CacheInfo>,
     relocate_loaded: bool,
+    onedrive_sizes: Option<Vec<(PathBuf, u64, u64)>>,
+    // Compress page.
+    compress_folder: Option<PathBuf>,
+    compress_stats: Option<FolderStats>,
+    compress_result: Option<(compress::Mode, CompressResult)>,
+    // Installed apps page.
+    installed_apps: Option<Vec<InstalledApp>>,
+    apps_search: String,
     // Windows cleanup page.
-    win_selected: [bool; 6],
+    win_selected: [bool; admin::WinTask::ALL.len()],
     win_estimates: Option<Vec<Option<u64>>>,
     windows_old: Option<PathBuf>,
     win_results: Vec<TaskResult>,
@@ -427,11 +459,14 @@ impl CleanerApp {
             thumbnail_cache: true,
             shader_cache: true,
             app_logs: true,
+            old_installers: true,
             inspect_protected: false,
             protected_sizes: Vec::new(),
             temp_min_age_days: 1,
             large_min_size: 500 * MB,
             folder: None,
+            duplicate_min_size: 10 * MB,
+            duplicate_folder: None,
             job: None,
             progress: Arc::new(Progress::default()),
             tx,
@@ -444,6 +479,12 @@ impl CleanerApp {
             folder_infos: Vec::new(),
             cache_infos: Vec::new(),
             relocate_loaded: false,
+            onedrive_sizes: None,
+            compress_folder: None,
+            compress_stats: None,
+            compress_result: None,
+            installed_apps: None,
+            apps_search: String::new(),
             win_selected: admin::WinTask::ALL.map(admin::WinTask::default_selected),
             win_estimates: None,
             windows_old: None,
@@ -489,6 +530,7 @@ impl CleanerApp {
             thumbnail_cache: self.thumbnail_cache,
             shader_cache: self.shader_cache,
             app_logs: self.app_logs,
+            old_installers: self.old_installers,
             temp_min_age_days: self.temp_min_age_days,
         }
     }
@@ -592,6 +634,15 @@ impl CleanerApp {
                 WorkerMsg::DockerUsage(usage) => self.docker_usage = Some(usage),
                 WorkerMsg::DockerCleaned(results, usage) => self.docker_cleaned(results, usage),
                 WorkerMsg::Compacted(notes, result) => self.compacted(notes, result),
+                WorkerMsg::FolderMeasured(folder, stats) => {
+                    if self.compress_folder.as_ref() == Some(&folder) {
+                        self.compress_stats = Some(stats);
+                    }
+                }
+                WorkerMsg::FolderCompressed(folder, mode, result) => self.folder_compressed(folder, mode, result),
+                WorkerMsg::AppsLoaded(apps) => self.installed_apps = Some(apps),
+                WorkerMsg::OneDriveSizes(sizes) => self.onedrive_sizes = Some(sizes),
+                WorkerMsg::OneDriveFreed(folder, before, result) => self.onedrive_freed(folder, before, result),
                 WorkerMsg::BinInfo(info) => match info {
                     Some(info) if info.items == 0 => self.status = Status::BinAlreadyEmpty,
                     _ if !cfg!(windows) => self.status = Status::BinUnsupported,
@@ -745,6 +796,8 @@ impl CleanerApp {
                 (None, Page::Windows, self.t("Dọn Windows", "Windows cleanup").to_string()),
                 (None, Page::Results, results_label),
                 (Some(self.t("CÔNG CỤ", "TOOLS")), Page::Space, self.t("Dung lượng ổ đĩa", "Disk usage").to_string()),
+                (None, Page::Compress, self.t("Nén thư mục", "Compress folders").to_string()),
+                (None, Page::Apps, self.t("Ứng dụng đã cài", "Installed apps").to_string()),
                 (None, Page::Relocate, self.t("Chuyển sang ổ khác", "Move to another drive").to_string()),
                 (None, Page::History, self.t("Lịch sử dọn dẹp", "Cleanup history").to_string()),
                 (Some(self.t("CÀI ĐẶT", "SETTINGS")), Page::Options, self.t("Tùy chọn quét", "Scan options").to_string()),
@@ -818,6 +871,12 @@ impl CleanerApp {
                         Job::DockerCheck => self.t("Đang hỏi Docker…", "Asking Docker…"),
                         Job::DockerClean => self.t("Đang dọn Docker…", "Cleaning Docker…"),
                         Job::Compact => self.t("Đang thu nhỏ ổ đĩa ảo…", "Compacting virtual disks…"),
+                        Job::CompressFolder => self.t(
+                            "Đang nén / giải nén thư mục… (có thể mất vài phút)",
+                            "Compressing or decompressing… (can take several minutes)",
+                        ),
+                        Job::LoadApps => self.t("Đang đọc danh sách ứng dụng…", "Reading installed apps…"),
+                        Job::OneDrive => self.t("Đang xử lý OneDrive…", "Working on OneDrive…"),
                     };
                     ui.label(RichText::new(text).color(MUTED));
                 }
@@ -901,6 +960,15 @@ impl CleanerApp {
                 if self.old_dumps {
                     bullet(ui, self.t("Tệp dump ứng dụng cũ hơn 30 ngày", "App crash dumps older than 30 days"));
                 }
+                if self.old_installers {
+                    bullet(
+                        ui,
+                        self.t(
+                            "Bộ cài (.exe, .msi, .iso…) trong Downloads cũ hơn 30 ngày",
+                            "Installers (.exe, .msi, .iso…) in Downloads older than 30 days",
+                        ),
+                    );
+                }
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.add_enabled(idle, primary_button(self.t("Quét ngay", "Scan now"))).clicked() {
@@ -954,19 +1022,63 @@ impl CleanerApp {
             });
         });
         ui.add_space(12.0);
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(RichText::new(self.t("Thùng rác", "Recycle Bin")).size(18.0).strong().color(TEXT));
-                    ui.label(
-                        RichText::new(self.t(
-                            "Kiểm tra dung lượng và xóa vĩnh viễn mọi thứ trong Thùng rác.",
-                            "Check its size and permanently remove everything in it.",
-                        ))
-                        .color(MUTED),
+        ui.columns(2, |columns| {
+            card(&mut columns[0], |ui| {
+                ui.label(RichText::new(self.t("Tìm tệp trùng lặp", "Find duplicate files")).size(18.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(self.t(
+                        "So sánh từng byte để tìm tệp giống hệt nhau. Mỗi nhóm giữ lại bản cũ nhất, chỉ liệt kê các bản thừa.",
+                        "Compares every byte to find identical files. One copy (the oldest) is kept in each group; only the extra copies are listed.",
+                    ))
+                    .color(MUTED),
+                );
+                ui.horizontal(|ui| {
+                    ui.label(self.t("Từ", "At least"));
+                    egui::ComboBox::from_id_salt("duplicate-threshold").selected_text(format_size(self.duplicate_min_size)).show_ui(
+                        ui,
+                        |ui| {
+                            for size in DUPLICATE_THRESHOLDS {
+                                ui.selectable_value(&mut self.duplicate_min_size, size, format_size(size));
+                            }
+                        },
                     );
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if let Some(folder) = &self.duplicate_folder {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{} {}", self.t("Thư mục:", "Folder:"), folder.display())).small().color(MUTED),
+                        )
+                        .truncate(),
+                    );
+                }
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(idle, primary_button(self.t("Chọn thư mục và quét…", "Choose folder & scan…"))).clicked() {
+                        if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                            self.duplicate_folder = Some(folder.clone());
+                            self.start_scan(ScanRequest::Duplicates { folder, min_size: self.duplicate_min_size });
+                        }
+                    }
+                    if let Some(folder) = self.duplicate_folder.clone() {
+                        if ui.add_enabled(idle, secondary_button(self.t("Quét lại", "Rescan"))).clicked() {
+                            self.start_scan(ScanRequest::Duplicates { folder, min_size: self.duplicate_min_size });
+                        }
+                    }
+                });
+            });
+            card(&mut columns[1], |ui| {
+                ui.label(RichText::new(self.t("Thùng rác", "Recycle Bin")).size(18.0).strong().color(TEXT));
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(self.t(
+                        "Kiểm tra dung lượng và xóa vĩnh viễn mọi thứ trong Thùng rác.",
+                        "Check its size and permanently remove everything in it.",
+                    ))
+                    .color(MUTED),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
                     if ui.add_enabled(idle, secondary_button(self.t("Kiểm tra & làm trống…", "Check & empty…"))).clicked() {
                         self.start_bin_query();
                     }
@@ -980,6 +1092,8 @@ impl CleanerApp {
                 (Page::Space, self.t("Xem dung lượng ổ đĩa", "See disk usage")),
                 (Page::Dev, self.t("Dọn cho lập trình viên", "Developer cleanup")),
                 (Page::Relocate, self.t("Chuyển dữ liệu sang ổ khác", "Move data to another drive")),
+                (Page::Compress, self.t("Nén thư mục", "Compress folders")),
+                (Page::Apps, self.t("Ứng dụng theo dung lượng", "Apps by size")),
                 (Page::Windows, self.t("Dọn Windows (quản trị)", "Windows cleanup (admin)")),
             ] {
                 if ui.add(secondary_button(label)).clicked() {
@@ -1036,11 +1150,11 @@ impl CleanerApp {
             ui.add_space(10.0);
             let english = self.english;
             card(ui, |ui| {
-                let chosen = [self.thumbnail_cache, self.shader_cache, self.app_logs, self.old_dumps].into_iter().filter(|on| *on).count();
+                let chosen = [self.thumbnail_cache, self.shader_cache, self.app_logs, self.old_dumps, self.old_installers].into_iter().filter(|on| *on).count();
                 let summary = if english {
-                    format!("Additional cleanup folders ({chosen}/4 selected)")
+                    format!("Additional cleanup folders ({chosen}/5 selected)")
                 } else {
-                    format!("Thư mục dọn dẹp bổ sung (đã chọn {chosen}/4)")
+                    format!("Thư mục dọn dẹp bổ sung (đã chọn {chosen}/5)")
                 };
                 egui::ComboBox::from_id_salt("additional-cleanup-folders")
                     .selected_text(summary)
@@ -1051,8 +1165,9 @@ impl CleanerApp {
                         ui.checkbox(&mut self.shader_cache, tr(english, "Cache shader DirectX / NVIDIA / AMD", "DirectX / NVIDIA / AMD shader caches"));
                         ui.checkbox(&mut self.app_logs, tr(english, "Log ứng dụng đã biết, cũ hơn 30 ngày", "Known app logs older than 30 days"));
                         ui.checkbox(&mut self.old_dumps, tr(english, "Tệp dump ứng dụng cũ hơn 30 ngày", "App crash dumps older than 30 days"));
+                        ui.checkbox(&mut self.old_installers, tr(english, "Bộ cài (.exe, .msi, .msix, .appx, .iso) trong Downloads cũ hơn 30 ngày", "Installers (.exe, .msi, .msix, .appx, .iso) in Downloads older than 30 days"));
                     });
-                ui.label(RichText::new(self.t("Cache có thể được tạo lại. Log và dump có thể chứa thông tin hữu ích để tìm lỗi.", "Caches can be rebuilt. Logs and crash dumps may contain useful troubleshooting details.")).small().color(MUTED));
+                ui.label(RichText::new(self.t("Cache có thể được tạo lại. Log và dump có thể chứa thông tin hữu ích để tìm lỗi. Bộ cài cũ thuộc nhóm \"Nên xem lại\": hãy giữ bộ cài không tải lại được.", "Caches can be rebuilt. Logs and crash dumps may contain useful troubleshooting details. Old installers are shown as \"Review\": keep any you cannot download again.")).small().color(MUTED));
             });
             ui.add_space(10.0);
             card(ui, |ui| {
@@ -1121,6 +1236,13 @@ impl CleanerApp {
                     format!("Thư mục build trong dự án không sửa từ {min_age_days} ngày trở lên, trong {}", folder.display())
                 }
             }
+            Some(ScanRequest::Duplicates { folder, min_size }) => {
+                if self.english {
+                    format!("Extra copies of identical files of {} or more in {}", format_size(*min_size), folder.display())
+                } else {
+                    format!("Bản thừa của các tệp giống hệt nhau, từ {} trở lên, trong {}", format_size(*min_size), folder.display())
+                }
+            }
             Some(ScanRequest::DevCaches) => self
                 .t("Cache của công cụ lập trình — sẽ tự tải lại khi cần", "Developer tool caches — downloaded again when needed")
                 .to_string(),
@@ -1184,8 +1306,8 @@ impl CleanerApp {
         });
         ui.label(
             RichText::new(self.t(
-                "An toàn = cache đã nhận diện • Nên xem lại = tệp tạm hoặc dump cũ • Cẩn thận = tệp lớn có thể là dữ liệu cá nhân",
-                "Safe = recognized cache • Review = temp file or old crash dump • Careful = large file that may be personal data",
+                "An toàn = cache đã nhận diện • Nên xem lại = tệp tạm, dump, bộ cài cũ, model AI • Cẩn thận = tệp lớn hoặc bản trùng lặp, có thể là dữ liệu cá nhân",
+                "Safe = recognized cache • Review = temp file, crash dump, old installer, AI model • Careful = large file or duplicate copy that may be personal data",
             ))
             .small()
             .color(MUTED),
@@ -1208,8 +1330,8 @@ impl CleanerApp {
                 ui.horizontal(|ui| {
                     let select_hint = if visible_dangerous {
                         self.t(
-                            "Chọn các mục đang hiển thị, trừ tệp lớn (nhóm Cẩn thận). Hãy tích từng tệp lớn sau khi kiểm tra.",
-                            "Selects shown items except large files (Careful). Tick large files one by one after checking them.",
+                            "Chọn các mục đang hiển thị, trừ nhóm Cẩn thận (tệp lớn, bản trùng lặp). Hãy tích từng tệp đó sau khi kiểm tra.",
+                            "Selects shown items except Careful ones (large files, duplicates). Tick those one by one after checking them.",
                         )
                     } else {
                         self.t("Chọn tất cả các mục đang hiển thị", "Select every shown item")
@@ -1321,7 +1443,15 @@ impl CleanerApp {
                                 if let Some(days) = item.modified.and_then(|time| time.elapsed().ok()).map(|age| age.as_secs() / 86_400) {
                                     group += &if english { format!(" • {days}d ago") } else { format!(" • {days} ngày") };
                                 }
-                                ui.add(egui::Label::new(RichText::new(group).color(MUTED)).truncate());
+                                let label = ui.add(egui::Label::new(RichText::new(group).color(MUTED)).truncate());
+                                if let Some(keep) = &item.keep {
+                                    let kept = keep.display();
+                                    label.on_hover_text(if english {
+                                        format!("Same as the kept copy: {kept}")
+                                    } else {
+                                        format!("Giống hệt bản được giữ lại: {kept}")
+                                    });
+                                }
                             });
                             row.col(|ui| {
                                 // File name first, then its folder: the part people recognize stays visible.
@@ -1354,6 +1484,9 @@ impl CleanerApp {
             Some(Dialog::Admin) => return self.windows_dialog(ctx),
             Some(Dialog::ClearHistory) => return self.history_dialog(ctx),
             Some(Dialog::Docker | Dialog::Compact) => return self.containers_dialog(ctx),
+            Some(Dialog::CompressFolder(_)) => return self.compress_dialog(ctx),
+            Some(Dialog::Uninstall(_)) => return self.apps_dialog(ctx),
+            Some(Dialog::OneDrive(_)) => return self.onedrive_dialog(ctx),
             _ => {}
         }
         let Some(dialog) = &mut self.dialog else { return };
@@ -1432,17 +1565,17 @@ impl CleanerApp {
                             ui,
                             Tone::Error,
                             if english {
-                                format!("{dangerous} of these are large files that may be your personal data.")
+                                format!("{dangerous} of these are large files or duplicate copies that may be your personal data.")
                             } else {
-                                format!("Có {dangerous} tệp lớn có thể là dữ liệu cá nhân của bạn.")
+                                format!("Có {dangerous} tệp lớn hoặc bản trùng lặp có thể là dữ liệu cá nhân của bạn.")
                             },
                         );
                         ui.checkbox(
                             acknowledged,
                             tr(
                                 english,
-                                "Tôi đã kiểm tra các tệp lớn và chắc chắn muốn xóa",
-                                "I have checked the large files and want to delete them",
+                                "Tôi đã kiểm tra các tệp này và chắc chắn muốn xóa",
+                                "I have checked these files and want to delete them",
                             ),
                         );
                     }
@@ -1574,6 +1707,10 @@ impl eframe::App for CleanerApp {
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.windows_page(ui));
                 }
                 Page::History => self.history_page(ui),
+                Page::Compress => {
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.compress_page(ui));
+                }
+                Page::Apps => self.apps_page(ui),
             }
         });
         self.dialogs(&ctx);

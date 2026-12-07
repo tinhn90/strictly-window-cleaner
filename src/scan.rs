@@ -69,6 +69,14 @@ pub enum Category {
     CargoCache,
     NuGetPackages,
     GoBuildCache,
+    // Downloaded AI models (whole folders).
+    OllamaModels,
+    HuggingFace,
+    LmStudio,
+    /// Installer or disk image in Downloads, unchanged for a month.
+    OldInstaller,
+    /// Extra copy of a file that exists elsewhere with the same contents.
+    Duplicate,
 }
 
 impl Category {
@@ -81,8 +89,12 @@ impl Category {
             | Category::AppLog
             | Category::PythonVenv
             | Category::MavenRepo
-            | Category::NuGetPackages => Risk::Warning,
-            Category::LargeFile => Risk::Dangerous,
+            | Category::NuGetPackages
+            | Category::OllamaModels
+            | Category::HuggingFace
+            | Category::LmStudio
+            | Category::OldInstaller => Risk::Warning,
+            Category::LargeFile | Category::Duplicate => Risk::Dangerous,
             _ => Risk::Normal,
         }
     }
@@ -124,6 +136,11 @@ impl Category {
             Category::CargoCache => ("Cache Cargo (Rust)", "Cargo cache (Rust)"),
             Category::NuGetPackages => ("Gói NuGet toàn cục", "NuGet global packages"),
             Category::GoBuildCache => ("Cache build Go", "Go build cache"),
+            Category::OllamaModels => ("Model AI Ollama", "Ollama AI models"),
+            Category::HuggingFace => ("Model AI Hugging Face", "Hugging Face AI models"),
+            Category::LmStudio => ("Model AI LM Studio", "LM Studio AI models"),
+            Category::OldInstaller => ("Bộ cài cũ trong Downloads", "Old installer in Downloads"),
+            Category::Duplicate => ("Bản trùng lặp", "Duplicate copy"),
         };
         if english {
             en
@@ -145,12 +162,14 @@ pub struct Item {
     pub is_dir: bool,
     /// Last time the project was changed, for developer folders.
     pub modified: Option<SystemTime>,
+    /// For a duplicate: the identical copy that is kept.
+    pub keep: Option<PathBuf>,
 }
 
 impl Item {
     pub fn new(path: PathBuf, size: u64, category: Category) -> Self {
         let path_lower = path.to_string_lossy().to_lowercase();
-        Self { path, path_lower, size, category, selected: false, is_dir: false, modified: None }
+        Self { path, path_lower, size, category, selected: false, is_dir: false, modified: None, keep: None }
     }
 
     pub fn folder(path: PathBuf, size: u64, category: Category, modified: Option<SystemTime>) -> Self {
@@ -172,6 +191,7 @@ pub enum ScanRequest {
         thumbnail_cache: bool,
         shader_cache: bool,
         app_logs: bool,
+        old_installers: bool,
         /// Only offer TEMP files not modified for at least this many days.
         temp_min_age_days: u64,
     },
@@ -186,6 +206,11 @@ pub enum ScanRequest {
     },
     /// Global developer caches, one row per cache.
     DevCaches,
+    /// Files with identical contents in a folder.
+    Duplicates {
+        folder: PathBuf,
+        min_size: u64,
+    },
 }
 
 /// Live counters shared with the UI while a scan runs.
@@ -514,6 +539,53 @@ fn collect_files(root: &Path, category: Category, filter: Filter, progress: &Pro
     }
 }
 
+/// File types that are only needed to install something: once installed, the copy in
+/// Downloads can be downloaded again.
+const INSTALLER_EXTENSIONS: [&str; 6] = ["exe", "msi", "msix", "msixbundle", "appx", "iso"];
+pub const OLD_INSTALLER_MIN_AGE_DAYS: u64 = 30;
+
+/// The Downloads folder, wherever the user moved it.
+pub fn downloads_dir() -> Option<PathBuf> {
+    platform::known_folder_path(platform::KnownFolder::Downloads)
+        .or_else(|| env_path("USERPROFILE").or_else(|| env_path("HOME")).map(|home| home.join("Downloads")))
+}
+
+fn old_downloaded_installers(progress: &Progress, out: &mut Vec<Item>, skipped: &mut u64) {
+    let Some(root) = downloads_dir() else { return };
+    if is_protected_system_path(&root) || !root.is_dir() {
+        return;
+    }
+    progress.set_current(&root);
+    let now = SystemTime::now();
+    let min_age = Some(DAY * OLD_INSTALLER_MIN_AGE_DAYS as u32);
+    for entry in WalkDir::new(&root).follow_links(false).max_depth(3).into_iter().filter_map(Result::ok) {
+        if progress.cancelled() {
+            break;
+        }
+        let path = entry.path();
+        let installer = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| INSTALLER_EXTENSIONS.iter().any(|known| ext.eq_ignore_ascii_case(known)));
+        if !entry.file_type().is_file() || !installer {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if platform::is_cloud_or_system_file(&meta) {
+            *skipped += 1;
+            continue;
+        }
+        if !old_enough(&meta, min_age, now) {
+            continue;
+        }
+        progress.files.fetch_add(1, Ordering::Relaxed);
+        progress.bytes.fetch_add(meta.len(), Ordering::Relaxed);
+        let mut item = Item::new(entry.into_path(), meta.len(), Category::OldInstaller);
+        item.modified = meta.modified().ok();
+        out.push(item);
+    }
+}
+
 fn old_crash_dumps(progress: &Progress, out: &mut Vec<Item>) {
     let Some(root) = env_path("LOCALAPPDATA").map(|local| local.join("CrashDumps")) else { return };
     let Ok(entries) = fs::read_dir(&root) else { return };
@@ -540,7 +612,16 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
     let mut items = Vec::new();
     let mut skipped_cloud = 0;
     match request {
-        ScanRequest::Cleanup { app_caches, dev_caches, old_dumps, thumbnail_cache, shader_cache, app_logs, temp_min_age_days } => {
+        ScanRequest::Cleanup {
+            app_caches,
+            dev_caches,
+            old_dumps,
+            thumbnail_cache,
+            shader_cache,
+            app_logs,
+            old_installers,
+            temp_min_age_days,
+        } => {
             if let Some(temp) = temp_dir() {
                 let filter = Filter { min_size: 0, min_age: Some(DAY * *temp_min_age_days as u32) };
                 collect_files(&temp, Category::Temp, filter, progress, &mut items, &mut skipped_cloud);
@@ -570,6 +651,14 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
             if *old_dumps && !progress.cancelled() {
                 old_crash_dumps(progress, &mut items);
             }
+            if *old_installers && !progress.cancelled() {
+                old_downloaded_installers(progress, &mut items, &mut skipped_cloud);
+            }
+        }
+        ScanRequest::Duplicates { folder, min_size } => {
+            let (found, skipped) = crate::duplicates::find(folder, *min_size, progress);
+            items = found;
+            skipped_cloud += skipped;
         }
         ScanRequest::DevProjects { folder, min_age_days } => {
             dev_projects(folder, DAY * *min_age_days as u32, progress, &mut items);
@@ -591,7 +680,8 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
     }
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.path_lower.clone()));
-    items.sort_by_key(|item| std::cmp::Reverse(item.size));
+    // Duplicates stay next to each other: sorted by size, then by the copy they match.
+    items.sort_by(|a, b| b.size.cmp(&a.size).then_with(|| a.keep.cmp(&b.keep)));
     ScanResult { items, cancelled: progress.cancelled(), skipped_cloud }
 }
 
@@ -616,11 +706,13 @@ pub struct DeleteTarget {
     pub category: Category,
     pub is_dir: bool,
     pub size: u64,
+    /// For a duplicate: the copy that must still exist before this one is removed.
+    pub keep: Option<PathBuf>,
 }
 
 impl From<&Item> for DeleteTarget {
     fn from(item: &Item) -> Self {
-        Self { path: item.path.clone(), category: item.category, is_dir: item.is_dir, size: item.size }
+        Self { path: item.path.clone(), category: item.category, is_dir: item.is_dir, size: item.size, keep: item.keep.clone() }
     }
 }
 
@@ -631,7 +723,7 @@ pub fn delete_items(targets: Vec<DeleteTarget>, recycle: bool) -> DeleteReport {
     let mut report = DeleteReport { recycled: recycle, ..DeleteReport::default() };
     let temp_root = temp_dir();
     for target in targets {
-        let DeleteTarget { path, category, is_dir, size } = target;
+        let DeleteTarget { path, category, is_dir, size, keep } = target;
         let label = category.label(true);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             report.missing += 1;
@@ -642,7 +734,13 @@ pub fn delete_items(targets: Vec<DeleteTarget>, recycle: bool) -> DeleteReport {
             report.missing += 1;
             continue;
         }
-        if is_protected_system_path(&path) || is_system_file(&path) || (!is_dir && platform::is_cloud_or_system_file(&meta)) {
+        // Never remove the last copy: the kept copy must still be there, and be another file.
+        let keep_missing = keep.as_ref().is_some_and(|keep| {
+            !fs::symlink_metadata(keep).is_ok_and(|kept| kept.is_file() && kept.len() == meta.len())
+                || fs::canonicalize(keep).ok() == fs::canonicalize(&path).ok()
+        });
+        if keep_missing || is_protected_system_path(&path) || is_system_file(&path) || (!is_dir && platform::is_cloud_or_system_file(&meta))
+        {
             report.failed += 1;
             report.history.push(history::Entry::now(history::Action::Failed, size, label, path.display().to_string()));
             continue;
@@ -684,7 +782,7 @@ pub fn delete_items(targets: Vec<DeleteTarget>, recycle: bool) -> DeleteReport {
 /// Permanently deletes the given files. Kept for callers that only handle files.
 #[cfg(test)]
 pub fn delete_files(files: Vec<(PathBuf, Category)>) -> DeleteReport {
-    let targets = files.into_iter().map(|(path, category)| DeleteTarget { path, category, is_dir: false, size: 0 }).collect();
+    let targets = files.into_iter().map(|(path, category)| DeleteTarget { path, category, is_dir: false, size: 0, keep: None }).collect();
     delete_items(targets, false)
 }
 
@@ -832,6 +930,19 @@ pub fn dev_global_caches() -> Vec<(PathBuf, Category)> {
         caches.push((home.join("registry").join("cache"), Category::CargoCache));
         caches.push((home.join("registry").join("src"), Category::CargoCache));
         caches.push((home.join("git").join("checkouts"), Category::CargoCache));
+    }
+    // Downloaded AI models: often tens of GB each, downloaded again on the next use.
+    let ollama = custom_or("OLLAMA_MODELS", profile.as_ref().map(|base| base.join(".ollama").join("models")));
+    if let Some(models) = ollama {
+        caches.push((models, Category::OllamaModels));
+    }
+    let hf_home = custom_or("HF_HOME", profile.as_ref().map(|base| base.join(".cache").join("huggingface")));
+    if let Some(hub) = custom_or("HF_HUB_CACHE", hf_home.map(|home| home.join("hub"))) {
+        caches.push((hub, Category::HuggingFace));
+    }
+    if let Some(profile) = &profile {
+        caches.push((profile.join(".lmstudio").join("models"), Category::LmStudio));
+        caches.push((profile.join(".cache").join("lm-studio").join("models"), Category::LmStudio));
     }
     caches
 }
@@ -1040,8 +1151,10 @@ mod tests {
     fn folder_targets_must_still_be_folders() {
         let root = scratch_dir("kind");
         fs::write(root.join("file"), b"x").unwrap();
-        let report =
-            delete_items(vec![DeleteTarget { path: root.join("file"), category: Category::NodeModules, is_dir: true, size: 1 }], false);
+        let report = delete_items(
+            vec![DeleteTarget { path: root.join("file"), category: Category::NodeModules, is_dir: true, size: 1, keep: None }],
+            false,
+        );
         assert_eq!(report.missing, 1);
         assert!(root.join("file").exists());
         fs::remove_dir_all(root).unwrap();

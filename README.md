@@ -11,13 +11,14 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 - Scan the current user's temporary folder (`%TEMP%`) and supported browser caches for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, and Firefox. Only temporary files left unchanged for at least 1 day (adjustable to 3, 7, or 30 days) are offered, so files an installer or running app still needs are left alone.
 - Optionally scan known user-data caches for Discord, Slack, Microsoft Teams, and Visual Studio Code.
 - Optionally scan selected developer caches, including npm, Yarn, Python pip, and the .NET HTTP cache.
-- Also scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, and old app crash dumps. All four are selected by default and can be turned off in Scan options.
+- Also scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, old app crash dumps, and installers in Downloads (`.exe`, `.msi`, `.msix`, `.appx`, `.iso`) unchanged for 30 days. All five are selected by default and can be turned off in Scan options. Old installers are marked "Review": keep any you cannot download again.
 - Find large files (100 MB, 250 MB, 500 MB, 1 GB, or 5 GB and up) in a folder you choose. This search is separate from the cache cleanup.
+- Find duplicate files (1 MB, 10 MB, 100 MB, or 1 GB and up) in a folder you choose. Files are grouped by size, then by a hash of their first 64 KB, and finally compared byte by byte, so only truly identical files are reported. In each group the oldest copy is kept and only the extra copies are listed, marked "Careful". Before deleting a copy, the app checks again that the kept copy still exists. Folders managed by tools or apps (`node_modules`, `AppData`, and folders whose name starts with a dot, such as `.git`) are skipped.
 - Watch scan progress live and stop a scan at any time.
 - Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
 - See how much the Recycle Bin holds before you empty it, after a separate confirmation.
 - Optionally inspect the total sizes of `Windows.old`, `Windows\WinSxS`, and `Windows\Installer` after a warning. This is read-only; files in these folders are never offered for deletion.
-- Choose, for each deletion, between deleting permanently and moving to the Recycle Bin. Large files go to the Recycle Bin by default.
+- Choose, for each deletion, between deleting permanently and moving to the Recycle Bin. Large files and duplicate copies go to the Recycle Bin by default.
 - Keep a cleanup history: every deletion, recycle, Windows cleanup, and folder move is logged to `%LOCALAPPDATA%\StrictlyWindowCleaner\history.csv`, which opens in Excel.
 
 ### Disk usage
@@ -32,6 +33,7 @@ Every item is listed in the results so you choose what to delete.
 
 - Build output and dependencies in projects not changed for a chosen time (30, 90, 180, or 365 days, or any age). A folder is only recognized next to its project file: `node_modules` and `.next` (package.json), `target` (Cargo.toml), `bin` and `obj` (.csproj, .fsproj, .vbproj), `build` and `.gradle` (Gradle), Python virtual environments (pyvenv.cfg), and `__pycache__`. The scan never looks inside these folders or inside `.git`.
 - Global caches, one row each: npm, Yarn, pip, NuGet HTTP cache and global packages, Gradle, Maven, Cargo downloads (installed tools in `.cargo\bin` are kept), and the Go build cache. Custom locations set through each tool's environment variable are honored.
+- Downloaded AI models in the same list: Ollama (`~\.ollama\models` or `OLLAMA_MODELS`), Hugging Face (`~\.cache\huggingface\hub`, `HF_HOME` or `HF_HUB_CACHE`), and LM Studio (`~\.lmstudio\models`). They are marked "Review", because a deleted model must be downloaded again.
 - Docker cleanup with Docker's own `prune` commands, after a `docker system df` overview: stopped containers, dangling images, and build cache are selected by default; all unused images and unused volumes must be chosen explicitly, and volumes come with a data-loss warning. Docker Desktop (or Docker Engine) must be running.
 - Compact WSL and Docker Desktop `.vhdx` disks, which grow but never shrink by themselves. The app can first run `fstrim` in each WSL distribution, then runs `wsl --shutdown`, skips disks still in use, and asks for administrator rights only for the compaction itself. An elevated copy of the app attaches each disk read-only with Windows' `diskpart`, runs `compact vdisk`, and detaches it. It only accepts disks it finds itself in the WSL and Docker folders. Nothing inside the disks is deleted.
 
@@ -39,7 +41,20 @@ Every item is listed in the results so you choose what to delete.
 
 - Move Desktop, Documents, Downloads, Pictures, Music, and Videos through the Windows Known Folder API, the same mechanism as Properties › Location. The app checks free space, copies everything, switches the folder in Windows, and only then removes the old copy. If any step fails, nothing changes and the partial copy is removed. Folders backed up by OneDrive must have OneDrive folder backup turned off first. Moved folders can be restored to their default location.
 - Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache. **Move all caches** moves every one at once, each into its own subfolder of the folder you pick (for example `D:\DevCache\npm-cache`).
+- OneDrive "keep online only": turns downloaded files in your OneDrive folder, or a subfolder you pick, back into online-only files with Windows' `attrib +U -P`, like OneDrive's own "Free up space". Nothing is deleted from OneDrive; files download again when opened. Files marked "Always keep on this device" lose that mark.
 - The whole `AppData` folder is never moved. Windows does not support moving it, and doing so breaks apps, Windows updates, and Store apps.
+
+### Compress folders
+
+- Transparent compression with Windows' own `compact /exe:lzx`. Files stay where they are and open as usual; programs and games often shrink by 30–60%.
+- Pick a folder (or a suggested one such as the Steam library or `%LOCALAPPDATA%\Programs`) to see its file count, size, and size on disk, then compress or decompress it.
+- Windows and system folders, whole drives, the user profile, `AppData`, Temp, caches, `.git`, and OneDrive are refused. Folders under Program Files ask for administrator rights, and the elevated copy checks the folder again.
+
+### Installed apps
+
+- Desktop programs from the registry (`Uninstall` keys in HKLM, including 32-bit programs, and HKCU), sorted by size. System components and updates are hidden. When a program reports no size, its install folder is measured (marked `*`).
+- **Uninstall…** starts the program's own uninstaller after a confirmation. Windows shows a UAC prompt if the uninstaller needs one.
+- A button opens Windows Settings › Apps for Microsoft Store apps.
 
 ### Windows cleanup (administrator)
 
@@ -51,6 +66,13 @@ The app always runs as a normal user. When you choose to clean these items, Wind
 - Windows Error Reporting archives and queues.
 - Component store cleanup with `Dism.exe /Online /Cleanup-Image /StartComponentCleanup`. This can take 5–20 minutes, and installed updates can no longer be uninstalled afterwards. It is not selected by default.
 - Turn off hibernation with `powercfg /hibernate off`, which deletes `hiberfil.sys` (usually 40–75% of the RAM size) and also turns off Fast Startup. The page shows the file size beforehand, or "Already off". It is not selected by default and can be undone with `powercfg /h on`.
+- Shrink the hibernation file instead with `powercfg /h /type reduced`: Fast Startup keeps working, Hibernate is turned off, and the file drops to about 20% of RAM. It cannot be selected together with turning hibernation off.
+- Extracted NVIDIA and AMD driver installers in `C:\NVIDIA` and `C:\AMD` (not `C:\Intel`).
+- Limit restore points to 5% of the system drive with `vssadmin resize shadowstorage /maxsize=5%`. Windows deletes the oldest restore points if they use more.
+- Turn off Reserved Storage (about 7 GB) with `DISM /Online /Set-ReservedStorageState /State:Disabled`.
+- Compress Windows itself with `compact /compactos:always` (usually 2–5 GB). Undo with `compact /compactos:never`.
+- Everything from the driver installers down is not selected by default.
+- A page file card shows the size of `pagefile.sys` and opens Windows' virtual memory settings. The app never changes the page file itself.
 - If `Windows.old` exists, the app links to Windows Settings › Storage to remove it.
 
 System tools are started by their full path in `System32`. While running as administrator, the app re-checks that each path still lies inside the folder being cleaned before deleting, so a folder swapped for a junction is never followed.
@@ -68,14 +90,16 @@ Taken from a test run with sample data, in English. The interface is also availa
 <tr><td width="50%"><img src="assets/screenshots/disk-usage.png" alt="Disk usage: folders sorted by size"><br><sub><b>Disk usage: folders sorted by size</b></sub></td><td width="50%"><img src="assets/screenshots/history.png" alt="Cleanup history, also saved as CSV"><br><sub><b>Cleanup history, also saved as CSV</b></sub></td></tr>
 <tr><td width="50%"><img src="assets/screenshots/docker-cleanup.png" alt="Docker cleanup with docker … prune"><br><sub><b>Docker cleanup with docker … prune</b></sub></td><td width="50%"><img src="assets/screenshots/virtual-disks.png" alt="Compact WSL and Docker virtual disks"><br><sub><b>Compact WSL and Docker virtual disks</b></sub></td></tr>
 <tr><td width="50%"><img src="assets/screenshots/move-folders.png" alt="Move personal folders to another drive"><br><sub><b>Move personal folders to another drive</b></sub></td><td width="50%"><img src="assets/screenshots/move-caches.png" alt="Move developer caches, one by one or all at once"><br><sub><b>Move developer caches, one by one or all at once</b></sub></td></tr>
-<tr><td width="50%"><img src="assets/screenshots/windows-cleanup.png" alt="Windows cleanup with administrator rights"><br><sub><b>Windows cleanup with administrator rights</b></sub></td><td></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/windows-cleanup.png" alt="Windows cleanup with administrator rights"><br><sub><b>Windows cleanup with administrator rights</b></sub></td><td width="50%"><img src="assets/screenshots/windows-space-savers.png" alt="Restore points, Reserved Storage, Compact OS and the page file"><br><sub><b>Restore points, Reserved Storage, Compact OS and the page file</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/duplicates.png" alt="Duplicate files: extra copies of identical files"><br><sub><b>Duplicate files: extra copies of identical files</b></sub></td><td width="50%"><img src="assets/screenshots/compress-folders.png" alt="Compress folders with Windows' LZX compression"><br><sub><b>Compress folders with Windows' LZX compression</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/ai-models.png" alt="Developer caches and downloaded AI models"><br><sub><b>Developer caches and downloaded AI models</b></sub></td><td></td></tr>
 </table>
 
 ## Safety and scope
 
 - The app scans and recommends items; you choose what to delete and confirm before deletion.
 - Selected files are permanently deleted. They are not moved to the Recycle Bin.
-- "Select shown" never selects large files. Each large file must be ticked one by one, and the confirmation asks you to state that you checked them.
+- "Select shown" never selects large files or duplicate copies. Each must be ticked one by one, and the confirmation asks you to state that you checked them.
 - Cloud-only OneDrive files (Files On-Demand) and files with the System attribute are never listed, because deleting a cloud-only file would also delete it from OneDrive.
 - Each file is checked again right before deletion. Folders, links, and protected locations are never deleted. Empty folders left behind in `%TEMP%` are removed.
 - Browser cookies, passwords, and browsing history are not scanned or deleted.
@@ -129,6 +153,10 @@ Source layout:
 | `src/admin.rs` | Windows cleanup tasks and the elevated helper |
 | `src/docker.rs` | Docker cleanup through `docker … prune` |
 | `src/vdisk.rs` | Compacting WSL/Docker virtual disks (elevated `diskpart`) |
+| `src/compress.rs` | LZX folder compression with `compact.exe` |
+| `src/apps.rs` | Installed programs from the registry, uninstalling |
+| `src/duplicates.rs` | Duplicate file finder |
+| `src/onedrive.rs` | OneDrive "keep online only" |
 | `src/history.rs` | Cleanup history (CSV) |
 | `src/platform.rs` | Windows API calls |
 | `src/app.rs`, `src/app/*.rs` | User interface, one file per page |
@@ -164,7 +192,10 @@ This software is provided "as is", without warranty of any kind, express or impl
 - **Deleted data may be unrecoverable.** Permanently deleted files do not go to the Recycle Bin. Back up important data before cleaning, moving folders, or running Windows cleanup.
 - **Clearing caches has side effects.** Apps and tools may run slower the first time afterwards and download data again. Deleting build folders means projects must be rebuilt, and deleting virtual environments or global packages means they must be reinstalled.
 - **Docker and virtual disks.** Removing Docker volumes deletes the data in them, such as databases, for good. Compacting a virtual disk shuts down WSL and needs the disk to be closed. Interrupting it (power loss, forced shutdown) can damage the disk, so back up important WSL data first (`wsl --export`).
-- **Windows cleanup runs with administrator rights.** Component store cleanup (DISM) makes installed updates impossible to uninstall. Turning off hibernation also turns off Fast Startup, and laptops no longer hibernate when the battery runs low. Changes to system folders cannot be undone by this app.
+- **Windows cleanup runs with administrator rights.** Component store cleanup (DISM) makes installed updates impossible to uninstall. Turning off hibernation also turns off Fast Startup, and laptops no longer hibernate when the battery runs low. Limiting restore points can delete your oldest restore points. Without Reserved Storage, Windows updates may fail when the drive is nearly full. Compact OS can make very slow PCs slightly slower. Changes to system folders cannot be undone by this app.
+- **Duplicates are only identical in content.** Two identical files may still both be needed, for example when two programs each expect their own copy. Check where a copy lives before deleting it.
+- **Compression and OneDrive.** Compressed files use a little CPU when read, and some games with anti-cheat software may not accept them; decompress if a program misbehaves. Online-only OneDrive files need an internet connection to open.
+- **Uninstalling apps** runs each program's own uninstaller, which may also remove its data and settings. Read its steps carefully.
 - **Moving user folders changes Windows settings.** Some apps may keep old paths until they are restarted or until you sign out and back in. If the destination drive is removed or its letter changes, the moved folders become unavailable until the drive is back.
 - **No affiliation.** This is an independent project. It is not affiliated with, endorsed by, or supported by Microsoft or by the makers of any app or tool it mentions. All product names are trademarks of their owners.
 - **Liability.** To the extent permitted by law, the authors are not liable for any data loss, damage, or other claim arising from the use of this software.
@@ -177,7 +208,10 @@ Phần mềm được cung cấp "nguyên trạng", không kèm bất kỳ bảo
 - **Dữ liệu đã xóa có thể không khôi phục được.** Tệp bị xóa vĩnh viễn không vào Thùng rác. Hãy sao lưu dữ liệu quan trọng trước khi dọn, chuyển thư mục hoặc dọn Windows.
 - **Xóa cache có tác dụng phụ.** Ứng dụng có thể chạy chậm hơn ở lần đầu và phải tải lại dữ liệu. Xóa thư mục build thì phải build lại dự án; xóa môi trường ảo hoặc gói toàn cục thì phải cài lại.
 - **Docker và ổ đĩa ảo.** Xóa volume Docker là mất vĩnh viễn dữ liệu bên trong, ví dụ cơ sở dữ liệu. Thu nhỏ ổ ảo sẽ tắt WSL và cần ổ không được ứng dụng nào mở. Nếu bị gián đoạn (mất điện, tắt máy đột ngột) ổ có thể hỏng, nên hãy sao lưu dữ liệu WSL quan trọng trước (`wsl --export`).
-- **Dọn Windows chạy với quyền quản trị.** Dọn kho thành phần (DISM) khiến không gỡ được các bản cập nhật đã cài. Tắt ngủ đông cũng tắt Khởi động nhanh, và laptop sẽ không tự ngủ đông khi gần hết pin. Ứng dụng không thể hoàn tác các thay đổi trong thư mục hệ thống.
+- **Dọn Windows chạy với quyền quản trị.** Dọn kho thành phần (DISM) khiến không gỡ được các bản cập nhật đã cài. Tắt ngủ đông cũng tắt Khởi động nhanh, và laptop sẽ không tự ngủ đông khi gần hết pin. Giới hạn điểm khôi phục có thể xóa các điểm khôi phục cũ nhất. Khi tắt Bộ nhớ dự trữ, cập nhật Windows có thể thất bại nếu ổ gần đầy. Nén Windows (Compact OS) có thể làm máy rất yếu chậm đi chút ít. Ứng dụng không thể hoàn tác các thay đổi trong thư mục hệ thống.
+- **Tệp trùng lặp chỉ giống nhau về nội dung.** Hai tệp giống hệt nhau vẫn có thể đều cần thiết, ví dụ khi hai chương trình cần bản riêng. Hãy xem vị trí của bản sao trước khi xóa.
+- **Nén thư mục và OneDrive.** Tệp đã nén tốn một chút CPU khi đọc, và một số game có phần mềm chống gian lận có thể không chấp nhận; hãy giải nén nếu chương trình lỗi. Tệp OneDrive "chỉ trên mạng" cần Internet để mở.
+- **Gỡ cài đặt ứng dụng** chạy trình gỡ của chính chương trình đó, có thể xóa luôn dữ liệu và cài đặt của nó. Hãy đọc kỹ các bước.
 - **Chuyển thư mục cá nhân sẽ thay đổi cài đặt Windows.** Một số ứng dụng có thể vẫn dùng đường dẫn cũ cho tới khi khởi động lại hoặc đăng xuất/đăng nhập lại. Nếu ổ đích bị rút ra hoặc đổi ký tự ổ, các thư mục đã chuyển sẽ không dùng được cho tới khi ổ được gắn lại.
 - **Không liên kết.** Đây là dự án độc lập, không liên kết, không được Microsoft hay nhà phát triển của bất kỳ ứng dụng, công cụ nào được nhắc tới bảo trợ hoặc hỗ trợ. Mọi tên sản phẩm là nhãn hiệu của chủ sở hữu tương ứng.
 - **Trách nhiệm pháp lý.** Trong phạm vi pháp luật cho phép, tác giả không chịu trách nhiệm về mất mát dữ liệu, hư hỏng hoặc bất kỳ khiếu nại nào phát sinh từ việc sử dụng phần mềm này.

@@ -3,8 +3,12 @@
 mod admin;
 mod analyzer;
 mod app;
+mod apps;
+mod compress;
 mod docker;
+mod duplicates;
 mod history;
+mod onedrive;
 mod platform;
 mod relocate;
 mod scan;
@@ -61,7 +65,7 @@ fn app_icon() -> egui::IconData {
 fn main() -> eframe::Result {
     // The elevated copy started for Windows cleanup runs its tasks and exits without a window.
     let args: Vec<String> = std::env::args().collect();
-    if let Some(code) = admin::run_from_args(&args).or_else(|| vdisk::run_from_args(&args)) {
+    if let Some(code) = admin::run_from_args(&args).or_else(|| vdisk::run_from_args(&args)).or_else(|| compress::run_from_args(&args)) {
         std::process::exit(code);
     }
     let options = eframe::NativeOptions {

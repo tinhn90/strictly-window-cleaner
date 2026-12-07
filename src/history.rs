@@ -20,6 +20,8 @@ pub enum Action {
     Setting,
     Docker,
     Compacted,
+    Compressed,
+    Uninstalled,
 }
 
 impl Action {
@@ -33,6 +35,8 @@ impl Action {
             Action::Setting => "setting",
             Action::Docker => "docker",
             Action::Compacted => "compacted",
+            Action::Compressed => "compressed",
+            Action::Uninstalled => "uninstall-started",
         }
     }
 
@@ -46,6 +50,8 @@ impl Action {
             "setting" => Action::Setting,
             "docker" => Action::Docker,
             "compacted" => Action::Compacted,
+            "compressed" => Action::Compressed,
+            "uninstall-started" => Action::Uninstalled,
             _ => return None,
         })
     }
@@ -60,6 +66,8 @@ impl Action {
             Action::Setting => ("Đổi cài đặt", "Setting"),
             Action::Docker => ("Dọn Docker", "Docker cleanup"),
             Action::Compacted => ("Thu nhỏ ổ ảo", "Disk compacted"),
+            Action::Compressed => ("Nén thư mục", "Folder compressed"),
+            Action::Uninstalled => ("Mở trình gỡ cài đặt", "Uninstaller opened"),
         };
         if english {
             en

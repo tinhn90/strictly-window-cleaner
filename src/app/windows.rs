@@ -93,8 +93,8 @@ impl CleanerApp {
                 ui.label(
                     RichText::new(tr(
                         english,
-                        "Đừng tắt máy. Dọn kho thành phần (DISM) có thể mất 5–20 phút.",
-                        "Keep your PC on. Component store cleanup (DISM) can take 5–20 minutes.",
+                        "Đừng tắt máy. Dọn kho thành phần (DISM) và Nén Windows (Compact OS) có thể mất 5–30 phút.",
+                        "Keep your PC on. Component store cleanup (DISM) and Compact OS can take 5–30 minutes.",
                     ))
                     .color(MUTED),
                 );
@@ -116,19 +116,29 @@ impl CleanerApp {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
                     // Hibernation that is already off has nothing to do.
-                    let already_off =
-                        task == WinTask::Hibernation && self.win_estimates.as_ref().is_some_and(|list| list[index] == Some(0));
+                    let hibernation = matches!(task, WinTask::Hibernation | WinTask::HibernationReduced);
+                    let already_off = hibernation && self.win_estimates.as_ref().is_some_and(|list| list[index] == Some(0));
                     if already_off {
                         self.win_selected[index] = false;
                     }
-                    ui.add_enabled(
-                        !already_off,
-                        egui::Checkbox::new(&mut self.win_selected[index], RichText::new(task.title(english)).strong().color(TEXT)),
-                    );
+                    let toggled = ui
+                        .add_enabled(
+                            !already_off,
+                            egui::Checkbox::new(&mut self.win_selected[index], RichText::new(task.title(english)).strong().color(TEXT)),
+                        )
+                        .changed();
+                    // Choosing one hibernation option clears the other.
+                    if toggled && self.win_selected[index] {
+                        if let Some(other) = task.conflicts_with() {
+                            if let Some(position) = WinTask::ALL.iter().position(|candidate| *candidate == other) {
+                                self.win_selected[position] = false;
+                            }
+                        }
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let estimate = match self.win_estimates.as_ref().map(|list| list[index]) {
                             None => tr(english, "Đang đo…", "Measuring…").to_string(),
-                            Some(Some(0)) if task == WinTask::Hibernation => tr(english, "Đã tắt", "Already off").to_string(),
+                            Some(Some(0)) if hibernation => tr(english, "Đã tắt", "Already off").to_string(),
                             Some(Some(bytes)) => {
                                 if english {
                                     format!("About {}", format_size(bytes))
@@ -136,10 +146,10 @@ impl CleanerApp {
                                     format!("Khoảng {}", format_size(bytes))
                                 }
                             }
-                            Some(None) if task == WinTask::ComponentStore => {
-                                tr(english, "Không ước tính trước được", "Not known in advance").to_string()
-                            }
-                            Some(None) => tr(english, "Cần quyền quản trị để đo", "Needs admin rights to measure").to_string(),
+                            Some(None) => task
+                                .unknown_size_hint(english)
+                                .unwrap_or(tr(english, "Cần quyền quản trị để đo", "Needs admin rights to measure"))
+                                .to_string(),
                         };
                         ui.label(RichText::new(estimate).color(MUTED));
                     });
@@ -204,6 +214,34 @@ impl CleanerApp {
                 }
             });
         }
+        ui.add_space(12.0);
+        card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(tr(english, "Tệp hoán trang (pagefile.sys)", "Page file (pagefile.sys)")).strong().color(TEXT));
+                if let Some(size) = admin::pagefile_size() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format_size(size)).color(MUTED));
+                    });
+                }
+            });
+            ui.label(
+                RichText::new(tr(
+                    english,
+                    "Ứng dụng không tự thay đổi tệp này. Nếu nó quá lớn, bạn có thể đặt kích thước cố định (ví dụ 4–8 GB) hoặc chuyển sang ổ khác: Hiệu năng › Nâng cao › Bộ nhớ ảo › Thay đổi. Đừng tắt hẳn: nhiều ứng dụng và báo cáo lỗi của Windows cần nó.",
+                    "The app never changes this file itself. If it is very large, you can set a fixed size (for example 4–8 GB) or move it to another drive: Performance Options › Advanced › Virtual memory › Change. Do not turn it off completely: many apps and Windows crash reports need it.",
+                ))
+                .color(MUTED),
+            );
+            if ui
+                .add_enabled(cfg!(windows), secondary_button(tr(english, "Mở cài đặt Bộ nhớ ảo", "Open virtual memory settings")))
+                .clicked()
+            {
+                let program = admin::system32("SystemPropertiesPerformance.exe");
+                if platform::shell_execute(&program.display().to_string(), "").is_err() {
+                    self.say(Tone::Error, tr(english, "Không mở được cài đặt Hiệu năng.", "Could not open Performance Options."));
+                }
+            }
+        });
     }
 
     pub(super) fn windows_dialog(&mut self, ctx: &egui::Context) {
@@ -219,6 +257,30 @@ impl CleanerApp {
                 bullet(ui, task.title(english));
             }
             ui.add_space(6.0);
+            if tasks.contains(&WinTask::RestorePoints) {
+                notice(
+                    ui,
+                    Tone::Warning,
+                    tr(
+                        english,
+                        "Nếu điểm khôi phục đang chiếm hơn 5% ổ đĩa, Windows sẽ xóa các điểm cũ nhất.",
+                        "If restore points use more than 5% of the drive, Windows deletes the oldest ones.",
+                    ),
+                );
+                ui.add_space(4.0);
+            }
+            if tasks.contains(&WinTask::ReservedStorage) {
+                notice(
+                    ui,
+                    Tone::Warning,
+                    tr(
+                        english,
+                        "Khi tắt Bộ nhớ dự trữ, hãy luôn chừa vài GB trống, nếu không bản cập nhật Windows có thể cài thất bại.",
+                        "With Reserved Storage off, keep a few GB free at all times, or Windows updates may fail to install.",
+                    ),
+                );
+                ui.add_space(4.0);
+            }
             if tasks.contains(&WinTask::Hibernation) {
                 notice(
                     ui,
