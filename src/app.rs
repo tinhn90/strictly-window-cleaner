@@ -1,8 +1,17 @@
-//! User interface.
+//! User interface. Each extra page lives in its own submodule.
+
+mod dev;
+mod history_page;
+mod relocate_page;
+mod space;
+mod windows;
 
 use crate::{
-    platform::{self, EmptyOutcome, RecycleBinInfo},
-    scan::{self, format_size, DeleteReport, Item, Progress, Risk, ScanRequest, ScanResult},
+    admin::{self, TaskResult},
+    analyzer, history,
+    platform::{self, DriveInfo, EmptyOutcome, KnownFolder, RecycleBinInfo},
+    relocate::{self, DevCache, MoveError, MoveReport},
+    scan::{self, format_size, DeleteReport, DeleteTarget, Item, Progress, Risk, ScanRequest, ScanResult},
 };
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
@@ -47,8 +56,13 @@ fn tr(english: bool, vi: &'static str, en: &'static str) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
-    Options,
+    Dev,
+    Windows,
     Results,
+    Space,
+    Relocate,
+    History,
+    Options,
 }
 
 /// The single background task that may run at a time.
@@ -58,6 +72,28 @@ enum Job {
     Delete,
     QueryBin,
     EmptyBin,
+    Analyze,
+    Measure,
+    Move,
+    SetCache,
+    Admin,
+}
+
+/// A user folder (Documents, Downloads, …) as shown on the "Move data" page.
+pub struct FolderInfo {
+    folder: KnownFolder,
+    path: Option<PathBuf>,
+    default: Option<PathBuf>,
+    size: u64,
+    onedrive: bool,
+}
+
+/// A developer cache as shown on the "Move data" page.
+pub struct CacheInfo {
+    cache: DevCache,
+    path: Option<PathBuf>,
+    custom: bool,
+    size: u64,
 }
 
 enum WorkerMsg {
@@ -65,13 +101,32 @@ enum WorkerMsg {
     Deleted(DeleteReport),
     BinInfo(Option<RecycleBinInfo>),
     BinEmptied(EmptyOutcome),
+    Analyzed(analyzer::Tree),
+    RelocateInfo(Vec<FolderInfo>, Vec<CacheInfo>),
+    Moved(KnownFolder, Result<MoveReport, MoveError>),
+    CacheSet(DevCache, Result<u64, i32>),
+    Estimates(Vec<Option<u64>>, Option<PathBuf>),
+    AdminDone(Result<Vec<TaskResult>, admin::RunError>),
 }
 
 /// Last outcome shown in the status bar. Rendered in the current language.
 enum Status {
     Welcome,
-    ScanDone { found: usize, bytes: u64, cancelled: bool, skipped_cloud: u64 },
-    Deleted { deleted: usize, freed: u64, failed: usize, missing: usize },
+    ScanDone {
+        found: usize,
+        bytes: u64,
+        cancelled: bool,
+        skipped_cloud: u64,
+    },
+    Deleted {
+        deleted: usize,
+        freed: u64,
+        failed: usize,
+        missing: usize,
+        recycled: bool,
+    },
+    /// A message already written in the language that was active when it happened.
+    Text(Tone, String),
     BinEmptied,
     BinAlreadyEmpty,
     BinFailed(i32),
@@ -87,8 +142,12 @@ enum Tone {
 }
 
 enum Dialog {
-    ConfirmDelete { acknowledged: bool },
-    ConfirmRecycle(Option<RecycleBinInfo>),
+    Delete { acknowledged: bool, recycle: bool },
+    Recycle(Option<RecycleBinInfo>),
+    Move { folder: KnownFolder, target: PathBuf },
+    Cache { cache: DevCache, target: Option<PathBuf>, delete_old: bool },
+    Admin,
+    ClearHistory,
 }
 
 pub struct CleanerApp {
@@ -116,6 +175,26 @@ pub struct CleanerApp {
     rx: Receiver<WorkerMsg>,
     status: Status,
     dialog: Option<Dialog>,
+    drives: Vec<DriveInfo>,
+    // Disk usage page.
+    tree: Option<analyzer::Tree>,
+    space_current: usize,
+    // Move data page.
+    folder_infos: Vec<FolderInfo>,
+    cache_infos: Vec<CacheInfo>,
+    relocate_loaded: bool,
+    // Windows cleanup page.
+    win_selected: [bool; 5],
+    win_estimates: Option<Vec<Option<u64>>>,
+    windows_old: Option<PathBuf>,
+    win_results: Vec<TaskResult>,
+    // Developer page.
+    dev_age_days: u64,
+    dev_folder: Option<PathBuf>,
+    virtual_disks: Option<Vec<(PathBuf, u64)>>,
+    // History page.
+    history_entries: Vec<history::Entry>,
+    history_loaded: bool,
 }
 
 fn risk_index(risk: Risk) -> usize {
@@ -313,6 +392,21 @@ impl CleanerApp {
             rx,
             status: Status::Welcome,
             dialog: None,
+            drives: platform::drives(),
+            tree: None,
+            space_current: 0,
+            folder_infos: Vec::new(),
+            cache_infos: Vec::new(),
+            relocate_loaded: false,
+            win_selected: [true, true, true, true, false],
+            win_estimates: None,
+            windows_old: None,
+            win_results: Vec::new(),
+            dev_age_days: 30,
+            dev_folder: None,
+            virtual_disks: None,
+            history_entries: Vec::new(),
+            history_loaded: false,
         }
     }
 
@@ -354,15 +448,24 @@ impl CleanerApp {
         self.spawn(Job::Scan, move || WorkerMsg::Scanned(scan::run_scan(&request, &progress)));
     }
 
-    fn start_delete(&mut self) {
+    fn start_delete(&mut self, recycle: bool) {
         if !self.idle() {
             return;
         }
-        let chosen: Vec<_> = self.items.iter().filter(|item| item.selected).map(|item| (item.path.clone(), item.category)).collect();
+        let chosen: Vec<DeleteTarget> = self.items.iter().filter(|item| item.selected).map(DeleteTarget::from).collect();
         if chosen.is_empty() {
             return;
         }
-        self.spawn(Job::Delete, move || WorkerMsg::Deleted(scan::delete_files(chosen)));
+        self.spawn(Job::Delete, move || {
+            let report = scan::delete_items(chosen, recycle);
+            let _ = history::append(&report.history);
+            WorkerMsg::Deleted(report)
+        });
+    }
+
+    /// Shows a message in the status bar.
+    fn say(&mut self, tone: Tone, text: impl Into<String>) {
+        self.status = Status::Text(tone, text.into());
     }
 
     fn start_bin_query(&mut self) {
@@ -395,6 +498,8 @@ impl CleanerApp {
                     self.page = Page::Results;
                 }
                 WorkerMsg::Deleted(report) => {
+                    self.history_loaded = false;
+                    self.drives = platform::drives();
                     let deleted: HashSet<PathBuf> = report.deleted.iter().cloned().collect();
                     self.items.retain(|item| !deleted.contains(&item.path));
                     for item in &mut self.items {
@@ -406,14 +511,29 @@ impl CleanerApp {
                         freed: report.freed,
                         failed: report.failed,
                         missing: report.missing,
+                        recycled: report.recycled,
                     };
                 }
+                WorkerMsg::Analyzed(tree) => self.analyzed(tree),
+                WorkerMsg::RelocateInfo(folders, caches) => {
+                    self.folder_infos = folders;
+                    self.cache_infos = caches;
+                    self.relocate_loaded = true;
+                }
+                WorkerMsg::Moved(folder, result) => self.moved(folder, result),
+                WorkerMsg::CacheSet(cache, result) => self.cache_set(cache, result),
+                WorkerMsg::Estimates(estimates, windows_old) => {
+                    self.win_estimates = Some(estimates);
+                    self.windows_old = windows_old;
+                }
+                WorkerMsg::AdminDone(result) => self.admin_done(result),
                 WorkerMsg::BinInfo(info) => match info {
                     Some(info) if info.items == 0 => self.status = Status::BinAlreadyEmpty,
                     _ if !cfg!(windows) => self.status = Status::BinUnsupported,
-                    _ => self.dialog = Some(Dialog::ConfirmRecycle(info)),
+                    _ => self.dialog = Some(Dialog::Recycle(info)),
                 },
                 WorkerMsg::BinEmptied(outcome) => {
+                    self.drives = platform::drives();
                     self.status = match outcome {
                         EmptyOutcome::Emptied => Status::BinEmptied,
                         EmptyOutcome::AlreadyEmpty => Status::BinAlreadyEmpty,
@@ -439,10 +559,10 @@ impl CleanerApp {
             ),
             Status::ScanDone { found, bytes, cancelled, skipped_cloud } => {
                 let mut text = match (cancelled, en) {
-                    (true, true) => format!("Scan stopped. Found {found} files ({}) before stopping.", format_size(*bytes)),
-                    (true, false) => format!("Đã dừng quét. Tìm thấy {found} tệp ({}) trước khi dừng.", format_size(*bytes)),
-                    (false, true) => format!("Scan complete: {found} files, {} in total.", format_size(*bytes)),
-                    (false, false) => format!("Quét xong: {found} tệp, tổng {}.", format_size(*bytes)),
+                    (true, true) => format!("Scan stopped. Found {found} items ({}) before stopping.", format_size(*bytes)),
+                    (true, false) => format!("Đã dừng quét. Tìm thấy {found} mục ({}) trước khi dừng.", format_size(*bytes)),
+                    (false, true) => format!("Scan complete: {found} items, {} in total.", format_size(*bytes)),
+                    (false, false) => format!("Quét xong: {found} mục, tổng {}.", format_size(*bytes)),
                 };
                 if *skipped_cloud > 0 {
                     text += &if en {
@@ -453,11 +573,19 @@ impl CleanerApp {
                 }
                 (if *cancelled { Tone::Warning } else { Tone::Success }, text)
             }
-            Status::Deleted { deleted, freed, failed, missing } => {
-                let mut text = if en {
-                    format!("Freed {} by deleting {deleted} files.", format_size(*freed))
-                } else {
-                    format!("Đã giải phóng {} ({deleted} tệp).", format_size(*freed))
+            Status::Text(tone, text) => (*tone, text.clone()),
+            Status::Deleted { deleted, freed, failed, missing, recycled } => {
+                let mut text = match (recycled, en) {
+                    (true, true) => format!(
+                        "Moved {deleted} items ({}) to the Recycle Bin. The space is freed when you empty the Recycle Bin.",
+                        format_size(*freed)
+                    ),
+                    (true, false) => format!(
+                        "Đã chuyển {deleted} mục ({}) vào Thùng rác. Dung lượng được giải phóng khi bạn làm trống Thùng rác.",
+                        format_size(*freed)
+                    ),
+                    (false, true) => format!("Freed {} by deleting {deleted} items.", format_size(*freed)),
+                    (false, false) => format!("Đã giải phóng {} ({deleted} mục).", format_size(*freed)),
                 };
                 if *failed > 0 {
                     text += &if en {
@@ -532,24 +660,33 @@ impl CleanerApp {
                     ui.label(RichText::new("Window Cleaner").size(12.0).color(SIDEBAR_MUTED));
                 });
             });
-            ui.add_space(28.0);
+            ui.add_space(18.0);
             let results_label = if self.items.is_empty() {
                 self.t("Kết quả", "Results").to_string()
             } else {
                 format!("{}  ({})", self.t("Kết quả", "Results"), self.items.len())
             };
             let nav = [
-                (Page::Home, self.t("Tổng quan", "Overview").to_string()),
-                (Page::Options, self.t("Tùy chọn quét", "Scan options").to_string()),
-                (Page::Results, results_label),
+                (Some(self.t("DỌN DẸP", "CLEAN UP")), Page::Home, self.t("Tổng quan", "Overview").to_string()),
+                (None, Page::Dev, self.t("Cho lập trình viên", "For developers").to_string()),
+                (None, Page::Windows, self.t("Dọn Windows", "Windows cleanup").to_string()),
+                (None, Page::Results, results_label),
+                (Some(self.t("CÔNG CỤ", "TOOLS")), Page::Space, self.t("Dung lượng ổ đĩa", "Disk usage").to_string()),
+                (None, Page::Relocate, self.t("Chuyển sang ổ khác", "Move to another drive").to_string()),
+                (None, Page::History, self.t("Lịch sử dọn dẹp", "Cleanup history").to_string()),
+                (Some(self.t("CÀI ĐẶT", "SETTINGS")), Page::Options, self.t("Tùy chọn quét", "Scan options").to_string()),
             ];
-            for (page, label) in nav {
+            for (group, page, label) in nav {
+                if let Some(group) = group {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(group).size(11.0).strong().color(SIDEBAR_MUTED));
+                }
                 let active = self.page == page;
                 let button = egui::Button::new(RichText::new(label).size(15.0).color(if active { Color32::WHITE } else { SIDEBAR_TEXT }))
                     .fill(if active { ACCENT } else { Color32::TRANSPARENT })
                     .stroke(Stroke::NONE)
                     .corner_radius(CornerRadius::same(8))
-                    .min_size(egui::vec2(ui.available_width(), 38.0));
+                    .min_size(egui::vec2(ui.available_width(), 34.0));
                 let response = ui.add(button);
                 if response.hovered() && !active {
                     ui.painter().rect_filled(response.rect, CornerRadius::same(8), SIDEBAR_HOVER.gamma_multiply(0.35));
@@ -596,6 +733,14 @@ impl CleanerApp {
                         Job::Delete => self.t("Đang xóa các tệp đã chọn…", "Deleting selected files…"),
                         Job::QueryBin => self.t("Đang kiểm tra Thùng rác…", "Checking the Recycle Bin…"),
                         Job::EmptyBin => self.t("Đang làm trống Thùng rác…", "Emptying the Recycle Bin…"),
+                        Job::Analyze => self.t("Đang phân tích dung lượng…", "Analyzing disk usage…"),
+                        Job::Measure => self.t("Đang đo dung lượng…", "Measuring sizes…"),
+                        Job::Move => self.t("Đang chuyển dữ liệu…", "Moving data…"),
+                        Job::SetCache => self.t("Đang đổi vị trí cache…", "Changing the cache location…"),
+                        Job::Admin => self.t(
+                            "Đang dọn với quyền quản trị… (DISM có thể mất nhiều phút)",
+                            "Cleaning with administrator rights… (DISM can take several minutes)",
+                        ),
                     };
                     ui.label(RichText::new(text).color(MUTED));
                 }
@@ -609,13 +754,19 @@ impl CleanerApp {
     }
 
     fn scan_progress(&mut self, ui: &mut egui::Ui) {
+        let title = self.t("Đang quét…", "Scanning…");
+        self.progress_card(ui, title);
+    }
+
+    /// Live progress of a scan, analysis or move, with a Stop button.
+    fn progress_card(&mut self, ui: &mut egui::Ui, title: &str) {
         card(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label(RichText::new(self.t("Đang quét…", "Scanning…")).size(17.0).strong().color(TEXT));
+                ui.label(RichText::new(title).size(17.0).strong().color(TEXT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     let stopping = self.progress.cancelled();
-                    if ui.add_enabled(!stopping, secondary_button(self.t("Dừng quét", "Stop scan"))).clicked() {
+                    if ui.add_enabled(!stopping, secondary_button(self.t("Dừng", "Stop"))).clicked() {
                         self.progress.cancel.store(true, Ordering::Relaxed);
                     }
                 });
@@ -649,6 +800,7 @@ impl CleanerApp {
         if self.job == Some(Job::Scan) {
             self.scan_progress(ui);
         }
+        self.drive_summary(ui);
         let idle = self.idle();
         ui.columns(2, |columns| {
             card(&mut columns[0], |ui| {
@@ -745,6 +897,20 @@ impl CleanerApp {
             });
         });
         ui.add_space(12.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(self.t("Công cụ khác:", "More tools:")).color(MUTED));
+            for (page, label) in [
+                (Page::Space, self.t("Xem dung lượng ổ đĩa", "See disk usage")),
+                (Page::Dev, self.t("Dọn cho lập trình viên", "Developer cleanup")),
+                (Page::Relocate, self.t("Chuyển dữ liệu sang ổ khác", "Move data to another drive")),
+                (Page::Windows, self.t("Dọn Windows (quản trị)", "Windows cleanup (admin)")),
+            ] {
+                if ui.add(secondary_button(label)).clicked() {
+                    self.page = page;
+                }
+            }
+        });
+        ui.add_space(12.0);
         notice(
             ui,
             Tone::Info,
@@ -827,6 +993,16 @@ impl CleanerApp {
             Some(ScanRequest::Cleanup { .. }) => {
                 self.t("Tệp tạm và cache có thể xóa an toàn", "Temporary files and caches that can be removed").to_string()
             }
+            Some(ScanRequest::DevProjects { folder, min_age_days }) => {
+                if self.english {
+                    format!("Build folders in projects unchanged for {min_age_days}+ days in {}", folder.display())
+                } else {
+                    format!("Thư mục build trong dự án không sửa từ {min_age_days} ngày trở lên, trong {}", folder.display())
+                }
+            }
+            Some(ScanRequest::DevCaches) => self
+                .t("Cache của công cụ lập trình — sẽ tự tải lại khi cần", "Developer tool caches — downloaded again when needed")
+                .to_string(),
             None => self.t("Chưa có lần quét nào", "No scan yet").to_string(),
         };
         page_header(ui, self.t("Kết quả quét", "Scan results"), &subtitle);
@@ -938,12 +1114,14 @@ impl CleanerApp {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let label = if self.english {
-                            format!("Delete {selected_count} files…")
+                            format!("Delete {selected_count} items…")
                         } else {
-                            format!("Xóa {selected_count} tệp…")
+                            format!("Xóa {selected_count} mục…")
                         };
                         if ui.add_enabled(idle && selected_count > 0, danger_button(label)).clicked() {
-                            self.dialog = Some(Dialog::ConfirmDelete { acknowledged: false });
+                            // Large personal files go to the Recycle Bin unless the user decides otherwise.
+                            let recycle = self.items.iter().any(|item| item.selected && item.risk() == Risk::Dangerous);
+                            self.dialog = Some(Dialog::Delete { acknowledged: false, recycle });
                         }
                         let summary = if self.english {
                             format!("{selected_count} selected • {}", format_size(selected_bytes))
@@ -1018,7 +1196,11 @@ impl CleanerApp {
                                     });
                             });
                             row.col(|ui| {
-                                ui.add(egui::Label::new(RichText::new(item.category.label(english)).color(MUTED)).truncate());
+                                let mut group = item.category.label(english).to_string();
+                                if let Some(days) = item.modified.and_then(|time| time.elapsed().ok()).map(|age| age.as_secs() / 86_400) {
+                                    group += &if english { format!(" • {days}d ago") } else { format!(" • {days} ngày") };
+                                }
+                                ui.add(egui::Label::new(RichText::new(group).color(MUTED)).truncate());
                             });
                             row.col(|ui| {
                                 // File name first, then its folder: the part people recognize stays visible.
@@ -1046,12 +1228,18 @@ impl CleanerApp {
     // --------------------------------------------------------------- dialogs
 
     fn dialogs(&mut self, ctx: &egui::Context) {
+        match &self.dialog {
+            Some(Dialog::Move { .. } | Dialog::Cache { .. }) => return self.relocate_dialog(ctx),
+            Some(Dialog::Admin) => return self.windows_dialog(ctx),
+            Some(Dialog::ClearHistory) => return self.history_dialog(ctx),
+            _ => {}
+        }
         let Some(dialog) = &mut self.dialog else { return };
         let english = self.english;
         let mut close = false;
         let mut confirmed = false;
         match dialog {
-            Dialog::ConfirmDelete { acknowledged } => {
+            Dialog::Delete { acknowledged, recycle } => {
                 let selected: Vec<&Item> = self.items.iter().filter(|item| item.selected).collect();
                 let bytes: u64 = selected.iter().map(|item| item.size).sum();
                 let dangerous = selected.iter().filter(|item| item.risk() == Risk::Dangerous).count();
@@ -1063,10 +1251,11 @@ impl CleanerApp {
                 }
                 let response = egui::Modal::new(egui::Id::unique("confirm-delete")).frame(dialog_frame()).show(ctx, |ui| {
                     ui.set_width(440.0);
-                    let title = if english {
-                        format!("Permanently delete {} files?", selected.len())
-                    } else {
-                        format!("Xóa vĩnh viễn {} tệp?", selected.len())
+                    let title = match (*recycle, english) {
+                        (true, true) => format!("Move {} items to the Recycle Bin?", selected.len()),
+                        (true, false) => format!("Chuyển {} mục vào Thùng rác?", selected.len()),
+                        (false, true) => format!("Permanently delete {} items?", selected.len()),
+                        (false, false) => format!("Xóa vĩnh viễn {} mục?", selected.len()),
                     };
                     ui.label(RichText::new(title).size(20.0).strong().color(TEXT));
                     ui.label(
@@ -1090,16 +1279,32 @@ impl CleanerApp {
                         ui.label(RichText::new("…").color(MUTED));
                     }
                     ui.add_space(6.0);
-                    notice(
-                        ui,
-                        Tone::Warning,
-                        tr(
-                            english,
-                            "Tệp sẽ bị xóa hẳn, không chuyển vào Thùng rác và không thể khôi phục.",
-                            "Files are removed for good. They do not go to the Recycle Bin and cannot be restored.",
-                        ),
+                    ui.checkbox(
+                        recycle,
+                        tr(english, "Chuyển vào Thùng rác (có thể khôi phục)", "Move to the Recycle Bin (can be restored)"),
                     );
-                    if dangerous > 0 {
+                    if *recycle {
+                        notice(
+                            ui,
+                            Tone::Info,
+                            tr(
+                                english,
+                                "Có thể khôi phục từ Thùng rác. Dung lượng chỉ được giải phóng khi bạn làm trống Thùng rác.",
+                                "You can restore them from the Recycle Bin. The space is only freed once you empty it.",
+                            ),
+                        );
+                    } else {
+                        notice(
+                            ui,
+                            Tone::Warning,
+                            tr(
+                                english,
+                                "Mục sẽ bị xóa hẳn, không chuyển vào Thùng rác và không thể khôi phục.",
+                                "Items are removed for good. They do not go to the Recycle Bin and cannot be restored.",
+                            ),
+                        );
+                    }
+                    if dangerous > 0 && !*recycle {
                         ui.add_space(4.0);
                         notice(
                             ui,
@@ -1124,8 +1329,13 @@ impl CleanerApp {
                         if ui.add(secondary_button(tr(english, "Hủy", "Cancel"))).clicked() {
                             close = true;
                         }
-                        let allowed = dangerous == 0 || *acknowledged;
-                        if ui.add_enabled(allowed, danger_button(tr(english, "Xóa vĩnh viễn", "Delete permanently"))).clicked() {
+                        let allowed = dangerous == 0 || *acknowledged || *recycle;
+                        let label = if *recycle {
+                            tr(english, "Chuyển vào Thùng rác", "Move to Recycle Bin")
+                        } else {
+                            tr(english, "Xóa vĩnh viễn", "Delete permanently")
+                        };
+                        if ui.add_enabled(allowed, danger_button(label)).clicked() {
                             confirmed = true;
                         }
                     });
@@ -1134,12 +1344,13 @@ impl CleanerApp {
                     close = true;
                 }
                 if confirmed {
+                    let recycle = *recycle;
                     self.dialog = None;
-                    self.start_delete();
+                    self.start_delete(recycle);
                     return;
                 }
             }
-            Dialog::ConfirmRecycle(info) => {
+            Dialog::Recycle(info) => {
                 let info = *info;
                 let response = egui::Modal::new(egui::Id::unique("confirm-recycle")).frame(dialog_frame()).show(ctx, |ui| {
                     ui.set_width(420.0);
@@ -1180,6 +1391,7 @@ impl CleanerApp {
                     return;
                 }
             }
+            _ => {}
         }
         if close {
             self.dialog = None;
@@ -1200,6 +1412,17 @@ impl eframe::App for CleanerApp {
                 }
                 Page::Options => self.options_page(ui),
                 Page::Results => self.results_page(ui),
+                Page::Space => self.space_page(ui),
+                Page::Dev => {
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.dev_page(ui));
+                }
+                Page::Relocate => {
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.relocate_page(ui));
+                }
+                Page::Windows => {
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.windows_page(ui));
+                }
+                Page::History => self.history_page(ui),
             }
         });
         self.dialogs(&ctx);
