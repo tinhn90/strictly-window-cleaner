@@ -115,10 +115,20 @@ impl CleanerApp {
         for (index, task) in WinTask::ALL.into_iter().enumerate() {
             card(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.win_selected[index], RichText::new(task.title(english)).strong().color(TEXT));
+                    // Hibernation that is already off has nothing to do.
+                    let already_off =
+                        task == WinTask::Hibernation && self.win_estimates.as_ref().is_some_and(|list| list[index] == Some(0));
+                    if already_off {
+                        self.win_selected[index] = false;
+                    }
+                    ui.add_enabled(
+                        !already_off,
+                        egui::Checkbox::new(&mut self.win_selected[index], RichText::new(task.title(english)).strong().color(TEXT)),
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let estimate = match self.win_estimates.as_ref().map(|list| list[index]) {
                             None => tr(english, "Đang đo…", "Measuring…").to_string(),
+                            Some(Some(0)) if task == WinTask::Hibernation => tr(english, "Đã tắt", "Already off").to_string(),
                             Some(Some(bytes)) => {
                                 if english {
                                     format!("About {}", format_size(bytes))
@@ -209,6 +219,18 @@ impl CleanerApp {
                 bullet(ui, task.title(english));
             }
             ui.add_space(6.0);
+            if tasks.contains(&WinTask::Hibernation) {
+                notice(
+                    ui,
+                    Tone::Warning,
+                    tr(
+                        english,
+                        "Ngủ đông và Khởi động nhanh sẽ bị tắt. Laptop sẽ không tự ngủ đông khi gần hết pin. Bật lại bằng powercfg /h on.",
+                        "Hibernate and Fast Startup will be turned off. Laptops no longer hibernate when the battery runs low. Turn it back on with powercfg /h on.",
+                    ),
+                );
+                ui.add_space(4.0);
+            }
             notice(
                 ui,
                 Tone::Info,
