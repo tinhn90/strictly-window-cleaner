@@ -79,6 +79,14 @@ System tools are started by their full path in `System32`. While running as admi
 
 Download `windows-cleaner.exe` from the [latest GitHub Release](https://github.com/tinhn90/strictly-window-cleaner/releases/latest) and run it. No installation is required. Keep the executable in a folder you can write to if you want to replace it with a newer version later.
 
+### VirusTotal scan
+
+| Release | SHA-256 | Result | Scanned (UTC) |
+| --- | --- | --- | --- |
+| v1.2.0 `windows-cleaner.exe` | `09bbaa83570b9d1e6711a95d48bb4dff16d960a972bd8cda7f8d57576ef0630e` | [1 / 69 engines](https://www.virustotal.com/gui/file/09bbaa83570b9d1e6711a95d48bb4dff16d960a972bd8cda7f8d57576ef0630e) | 2026-12-07 07:46 |
+
+68 engines found nothing. One engine, Bkav, reported a generic detection (`W32.Malware.783D2D5A`). 4 more engines do not support this file type. Generic detections on new, unsigned Rust executables that delete files and request administrator rights are a common false positive. The app is built from the source in this repository by GitHub Actions, and you can build it yourself to compare. Always check that the SHA-256 of your download matches the release checksum.
+
 ## Build from source
 
 Requirements: Windows and the stable Rust toolchain (1.95 or newer).
