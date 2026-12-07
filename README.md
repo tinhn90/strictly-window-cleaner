@@ -2,7 +2,7 @@
 
 A lightweight, portable Windows cleanup utility built with Rust. Strictly Window Cleaner helps you review temporary data and locate large files without scanning or modifying protected Windows system files.
 
-![Illustrative English interface preview of Strictly Window Cleaner](assets/readme-preview.svg)
+![Strictly Window Cleaner overview page](assets/screenshots/overview.png)
 
 > The app can permanently delete files, change where Windows keeps your personal folders, and run Windows cleanup tasks with administrator rights. Review every scan result before confirming, keep a backup of important data, and read the [Disclaimer](#disclaimer) before use.
 
@@ -57,6 +57,18 @@ System tools are started by their full path in `System32`. While running as admi
 ### Language
 
 - Use the interface in English or Vietnamese. The app follows the Windows display language at startup, and a bundled font renders Vietnamese text.
+
+## Screenshots
+
+Taken from a test run with sample data, in English. The interface is also available in Vietnamese.
+
+<table>
+<tr><td width="50%"><img src="assets/screenshots/scan-results.png" alt="Scan results: review level, group and location of each item"><br><sub><b>Scan results: review level, group and location of each item</b></sub></td><td width="50%"><img src="assets/screenshots/scan-options.png" alt="Scan options: additional cleanup folders, all selected by default"><br><sub><b>Scan options: additional cleanup folders, all selected by default</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/disk-usage.png" alt="Disk usage: folders sorted by size"><br><sub><b>Disk usage: folders sorted by size</b></sub></td><td width="50%"><img src="assets/screenshots/history.png" alt="Cleanup history, also saved as CSV"><br><sub><b>Cleanup history, also saved as CSV</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/docker-cleanup.png" alt="Docker cleanup with docker … prune"><br><sub><b>Docker cleanup with docker … prune</b></sub></td><td width="50%"><img src="assets/screenshots/virtual-disks.png" alt="Compact WSL and Docker virtual disks"><br><sub><b>Compact WSL and Docker virtual disks</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/move-folders.png" alt="Move personal folders to another drive"><br><sub><b>Move personal folders to another drive</b></sub></td><td width="50%"><img src="assets/screenshots/move-caches.png" alt="Move developer caches, one by one or all at once"><br><sub><b>Move developer caches, one by one or all at once</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/windows-cleanup.png" alt="Windows cleanup with administrator rights"><br><sub><b>Windows cleanup with administrator rights</b></sub></td><td></td></tr>
+</table>
 
 ## Safety and scope
 
