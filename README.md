@@ -4,7 +4,7 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 
 ![Illustrative English interface preview of Strictly Window Cleaner](assets/readme-preview.svg)
 
-> The app permanently deletes selected files. Review the scan results carefully before confirming a cleanup.
+> The app can permanently delete files, change where Windows keeps your personal folders, and run Windows cleanup tasks with administrator rights. Review every scan result before confirming, keep a backup of important data, and read the [Disclaimer](#disclaimer) before use.
 
 ## Features
 
@@ -17,6 +17,44 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 - Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
 - See how much the Recycle Bin holds before you empty it, after a separate confirmation.
 - Optionally inspect the total sizes of `Windows.old`, `Windows\WinSxS`, and `Windows\Installer` after a warning. This is read-only; files in these folders are never offered for deletion.
+- Choose, for each deletion, between deleting permanently and moving to the Recycle Bin. Large files go to the Recycle Bin by default.
+- Keep a cleanup history: every deletion, recycle, Windows cleanup, and folder move is logged to `%LOCALAPPDATA%\StrictlyWindowCleaner\history.csv`, which opens in Excel.
+
+### Disk usage
+
+- See free space on every drive.
+- Analyze a drive or folder and drill down through folders sorted by size, with size bars and percentages. This page only reads and never deletes.
+- Start a large-file search from any folder in the tree.
+
+### For developers
+
+Every item is listed in the results so you choose what to delete.
+
+- Build output and dependencies in projects not changed for a chosen time (30, 90, 180, or 365 days, or any age). A folder is only recognized next to its project file: `node_modules` and `.next` (package.json), `target` (Cargo.toml), `bin` and `obj` (.csproj, .fsproj, .vbproj), `build` and `.gradle` (Gradle), Python virtual environments (pyvenv.cfg), and `__pycache__`. The scan never looks inside these folders or inside `.git`.
+- Global caches, one row each: npm, Yarn, pip, NuGet HTTP cache and global packages, Gradle, Maven, Cargo downloads (installed tools in `.cargo\bin` are kept), and the Go build cache. Custom locations set through each tool's environment variable are honored.
+- WSL and Docker Desktop `.vhdx` disks are listed with instructions for shrinking them. They are never deleted.
+
+### Move data to another drive
+
+- Move Desktop, Documents, Downloads, Pictures, Music, and Videos through the Windows Known Folder API, the same mechanism as Properties › Location. The app checks free space, copies everything, switches the folder in Windows, and only then removes the old copy. If any step fails, nothing changes and the partial copy is removed. Folders backed up by OneDrive must have OneDrive folder backup turned off first. Moved folders can be restored to their default location.
+- Change where the npm, Yarn, pip, and NuGet caches are kept by setting the user environment variable each tool supports (`npm_config_cache`, `YARN_CACHE_FOLDER`, `PIP_CACHE_DIR`, `NUGET_PACKAGES`). You can choose to delete the old cache.
+- The whole `AppData` folder is never moved. Windows does not support moving it, and doing so breaks apps, Windows updates, and Store apps.
+
+### Windows cleanup (administrator)
+
+The app always runs as a normal user. When you choose to clean these items, Windows shows a UAC prompt, and the app starts a second copy of itself with administrator rights that runs only the tasks you selected and then exits.
+
+- Windows Update download cache. Windows Update and BITS are stopped while cleaning, then restarted.
+- Delivery Optimization cache, cleaned with the official `Delete-DeliveryOptimizationCache` command.
+- `C:\Windows\Temp` files older than 7 days.
+- Windows Error Reporting archives and queues.
+- Component store cleanup with `Dism.exe /Online /Cleanup-Image /StartComponentCleanup`. This can take 5–20 minutes, and installed updates can no longer be uninstalled afterwards. It is not selected by default.
+- If `Windows.old` exists, the app links to Windows Settings › Storage to remove it.
+
+System tools are started by their full path in `System32`. While running as administrator, the app re-checks that each path still lies inside the folder being cleaned before deleting, so a folder swapped for a junction is never followed.
+
+### Language
+
 - Use the interface in English or Vietnamese. The app follows the Windows display language at startup, and a bundled font renders Vietnamese text.
 
 ## Safety and scope
@@ -34,7 +72,8 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 - Files locked by a running application are skipped and reported separately from files that no longer exist. Close browsers and chat apps before cleaning to free more space.
 - Optional user application crash dumps are limited to files older than 30 days. Crash dumps can contain diagnostic information.
 - Optional app logs are limited to known user-profile log folders and files older than 30 days. Logs can contain useful diagnostic details.
-- npm global modules, the global NuGet package store, and the `uv` cache are excluded.
+- npm global modules and the `uv` cache are excluded. The global NuGet package store is only listed on the developer page, where you choose it yourself.
+- The registry is never cleaned. Registry cleaners give no measurable benefit and can break apps or Windows.
 
 ## Run the portable app
 
@@ -58,7 +97,17 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The code is split into `src/scan.rs` (scanning and deletion, with unit tests), `src/platform.rs` (Windows API calls), and `src/app.rs` (user interface).
+Source layout:
+
+| File | Contents |
+|---|---|
+| `src/scan.rs` | Cleanup and developer scans, deletion |
+| `src/analyzer.rs` | Disk usage analysis |
+| `src/relocate.rs` | Moving user folders and caches |
+| `src/admin.rs` | Windows cleanup tasks and the elevated helper |
+| `src/history.rs` | Cleanup history (CSV) |
+| `src/platform.rs` | Windows API calls |
+| `src/app.rs`, `src/app/*.rs` | User interface, one file per page |
 
 ## Publish a GitHub Release
 
@@ -82,3 +131,27 @@ The executable is not code-signed, so Windows SmartScreen may warn the first tim
 - Browser cache discovery uses known default profile locations. Custom Chromium profile locations are not detected automatically.
 - The app does not determine when a large file was last used.
 - Cache discovery is limited to the application paths listed above; custom application cache paths are not detected.
+
+## Disclaimer
+
+This software is provided "as is", without warranty of any kind, express or implied, including but not limited to the warranties of merchantability, fitness for a particular purpose, and non-infringement. You use it at your own risk.
+
+- **You decide what is removed.** The app only lists items and suggests a review level. Nothing is deleted, moved, or changed until you select it and confirm. Review levels such as "Safe" are guidance, not a guarantee that an item is unneeded.
+- **Deleted data may be unrecoverable.** Permanently deleted files do not go to the Recycle Bin. Back up important data before cleaning, moving folders, or running Windows cleanup.
+- **Clearing caches has side effects.** Apps and tools may run slower the first time afterwards and download data again. Deleting build folders means projects must be rebuilt, and deleting virtual environments or global packages means they must be reinstalled.
+- **Windows cleanup runs with administrator rights.** Component store cleanup (DISM) makes installed updates impossible to uninstall. Changes to system folders cannot be undone by this app.
+- **Moving user folders changes Windows settings.** Some apps may keep old paths until they are restarted or until you sign out and back in. If the destination drive is removed or its letter changes, the moved folders become unavailable until the drive is back.
+- **No affiliation.** This is an independent project. It is not affiliated with, endorsed by, or supported by Microsoft or by the makers of any app or tool it mentions. All product names are trademarks of their owners.
+- **Liability.** To the extent permitted by law, the authors are not liable for any data loss, damage, or other claim arising from the use of this software.
+
+### Tuyên bố miễn trừ trách nhiệm (tiếng Việt)
+
+Phần mềm được cung cấp "nguyên trạng", không kèm bất kỳ bảo đảm nào, dù rõ ràng hay ngụ ý. Bạn tự chịu rủi ro khi sử dụng.
+
+- **Bạn là người quyết định.** Ứng dụng chỉ liệt kê và gợi ý mức đánh giá. Không có gì bị xóa, chuyển hoặc thay đổi cho đến khi bạn chọn và xác nhận. Nhãn như "An toàn" chỉ là gợi ý, không phải cam kết rằng mục đó không còn cần thiết.
+- **Dữ liệu đã xóa có thể không khôi phục được.** Tệp bị xóa vĩnh viễn không vào Thùng rác. Hãy sao lưu dữ liệu quan trọng trước khi dọn, chuyển thư mục hoặc dọn Windows.
+- **Xóa cache có tác dụng phụ.** Ứng dụng có thể chạy chậm hơn ở lần đầu và phải tải lại dữ liệu. Xóa thư mục build thì phải build lại dự án; xóa môi trường ảo hoặc gói toàn cục thì phải cài lại.
+- **Dọn Windows chạy với quyền quản trị.** Dọn kho thành phần (DISM) khiến không gỡ được các bản cập nhật đã cài. Ứng dụng không thể hoàn tác các thay đổi trong thư mục hệ thống.
+- **Chuyển thư mục cá nhân sẽ thay đổi cài đặt Windows.** Một số ứng dụng có thể vẫn dùng đường dẫn cũ cho tới khi khởi động lại hoặc đăng xuất/đăng nhập lại. Nếu ổ đích bị rút ra hoặc đổi ký tự ổ, các thư mục đã chuyển sẽ không dùng được cho tới khi ổ được gắn lại.
+- **Không liên kết.** Đây là dự án độc lập, không liên kết, không được Microsoft hay nhà phát triển của bất kỳ ứng dụng, công cụ nào được nhắc tới bảo trợ hoặc hỗ trợ. Mọi tên sản phẩm là nhãn hiệu của chủ sở hữu tương ứng.
+- **Trách nhiệm pháp lý.** Trong phạm vi pháp luật cho phép, tác giả không chịu trách nhiệm về mất mát dữ liệu, hư hỏng hoặc bất kỳ khiếu nại nào phát sinh từ việc sử dụng phần mềm này.

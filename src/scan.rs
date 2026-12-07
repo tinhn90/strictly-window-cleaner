@@ -1,6 +1,6 @@
 //! Scanning and deletion logic. Nothing in this module touches the UI.
 
-use crate::platform;
+use crate::{history, platform};
 use std::{
     collections::HashSet,
     fs,
@@ -55,12 +55,33 @@ pub enum Category {
     AmdShader,
     AppLog,
     LargeFile,
+    // Developer project build output and dependencies (whole folders).
+    NodeModules,
+    RustTarget,
+    DotnetBuild,
+    GradleBuild,
+    NextBuild,
+    PythonVenv,
+    PyCache,
+    // Developer global caches (whole folders).
+    GradleCache,
+    MavenRepo,
+    CargoCache,
+    NuGetPackages,
+    GoBuildCache,
 }
 
 impl Category {
     pub fn risk(self) -> Risk {
         match self {
-            Category::Temp | Category::CrashDump | Category::AppLog => Risk::Warning,
+            // Virtual environments, the Maven repository and NuGet packages can hold
+            // things installed by hand, so they deserve a look before deleting.
+            Category::Temp
+            | Category::CrashDump
+            | Category::AppLog
+            | Category::PythonVenv
+            | Category::MavenRepo
+            | Category::NuGetPackages => Risk::Warning,
             Category::LargeFile => Risk::Dangerous,
             _ => Risk::Normal,
         }
@@ -91,6 +112,18 @@ impl Category {
             Category::AmdShader => ("Cache shader AMD", "AMD shader cache"),
             Category::AppLog => ("Log ứng dụng cũ", "Old user app log"),
             Category::LargeFile => ("Tệp lớn", "Large file"),
+            Category::NodeModules => ("node_modules (Node.js)", "node_modules (Node.js)"),
+            Category::RustTarget => ("target (Rust)", "target (Rust)"),
+            Category::DotnetBuild => ("bin/obj (.NET)", "bin/obj (.NET)"),
+            Category::GradleBuild => ("build (Gradle)", "build (Gradle)"),
+            Category::NextBuild => (".next (Next.js)", ".next (Next.js)"),
+            Category::PythonVenv => ("Môi trường ảo Python", "Python virtual env"),
+            Category::PyCache => ("__pycache__ (Python)", "__pycache__ (Python)"),
+            Category::GradleCache => ("Cache Gradle", "Gradle cache"),
+            Category::MavenRepo => ("Kho Maven (.m2)", "Maven repository (.m2)"),
+            Category::CargoCache => ("Cache Cargo (Rust)", "Cargo cache (Rust)"),
+            Category::NuGetPackages => ("Gói NuGet toàn cục", "NuGet global packages"),
+            Category::GoBuildCache => ("Cache build Go", "Go build cache"),
         };
         if english {
             en
@@ -108,12 +141,20 @@ pub struct Item {
     pub size: u64,
     pub category: Category,
     pub selected: bool,
+    /// A whole folder (developer build output or cache) rather than one file.
+    pub is_dir: bool,
+    /// Last time the project was changed, for developer folders.
+    pub modified: Option<SystemTime>,
 }
 
 impl Item {
     pub fn new(path: PathBuf, size: u64, category: Category) -> Self {
         let path_lower = path.to_string_lossy().to_lowercase();
-        Self { path, path_lower, size, category, selected: false }
+        Self { path, path_lower, size, category, selected: false, is_dir: false, modified: None }
+    }
+
+    pub fn folder(path: PathBuf, size: u64, category: Category, modified: Option<SystemTime>) -> Self {
+        Self { is_dir: true, modified, ..Self::new(path, size, category) }
     }
 
     pub fn risk(&self) -> Risk {
@@ -138,6 +179,13 @@ pub enum ScanRequest {
         folder: PathBuf,
         min_size: u64,
     },
+    /// Build output and dependency folders in projects not changed for `min_age_days`.
+    DevProjects {
+        folder: PathBuf,
+        min_age_days: u64,
+    },
+    /// Global developer caches, one row per cache.
+    DevCaches,
 }
 
 /// Live counters shared with the UI while a scan runs.
@@ -523,6 +571,19 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
                 old_crash_dumps(progress, &mut items);
             }
         }
+        ScanRequest::DevProjects { folder, min_age_days } => {
+            dev_projects(folder, DAY * *min_age_days as u32, progress, &mut items);
+        }
+        ScanRequest::DevCaches => {
+            for (path, category) in dev_global_caches() {
+                if progress.cancelled() {
+                    break;
+                }
+                if let Some(item) = folder_item(&path, category, None, progress) {
+                    items.push(item);
+                }
+            }
+        }
         ScanRequest::LargeFiles { folder, min_size } => {
             let filter = Filter { min_size: *min_size, min_age: None };
             collect_files(folder, Category::LargeFile, filter, progress, &mut items, &mut skipped_cloud);
@@ -542,41 +603,261 @@ pub struct DeleteReport {
     pub failed: usize,
     /// Already gone, or no longer a plain file.
     pub missing: usize,
+    /// Items went to the Recycle Bin instead of being deleted for good.
+    pub recycled: bool,
+    /// One history entry per item, for the cleanup log.
+    pub history: Vec<history::Entry>,
 }
 
-/// Permanently deletes the given files. Each path is re-checked right before deletion:
-/// directories, links, protected locations, `.sys` and cloud-only files are never removed.
-pub fn delete_files(files: Vec<(PathBuf, Category)>) -> DeleteReport {
-    let mut report = DeleteReport::default();
+/// What the user chose to delete.
+#[derive(Clone, Debug)]
+pub struct DeleteTarget {
+    pub path: PathBuf,
+    pub category: Category,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+impl From<&Item> for DeleteTarget {
+    fn from(item: &Item) -> Self {
+        Self { path: item.path.clone(), category: item.category, is_dir: item.is_dir, size: item.size }
+    }
+}
+
+/// Deletes (or recycles) the chosen items. Each path is re-checked right before removal:
+/// links, protected locations, `.sys` and cloud-only files are never removed, and a
+/// folder is only removed when it was scanned as one.
+pub fn delete_items(targets: Vec<DeleteTarget>, recycle: bool) -> DeleteReport {
+    let mut report = DeleteReport { recycled: recycle, ..DeleteReport::default() };
     let temp_root = temp_dir();
-    for (path, category) in files {
+    for target in targets {
+        let DeleteTarget { path, category, is_dir, size } = target;
+        let label = category.label(true);
         let Ok(meta) = fs::symlink_metadata(&path) else {
             report.missing += 1;
             continue;
         };
-        if !meta.is_file() || meta.file_type().is_symlink() {
+        let right_kind = if is_dir { meta.is_dir() } else { meta.is_file() };
+        if !right_kind || meta.file_type().is_symlink() {
             report.missing += 1;
             continue;
         }
-        if is_protected_system_path(&path) || is_system_file(&path) || platform::is_cloud_or_system_file(&meta) {
+        if is_protected_system_path(&path) || is_system_file(&path) || (!is_dir && platform::is_cloud_or_system_file(&meta)) {
             report.failed += 1;
+            report.history.push(history::Entry::now(history::Action::Failed, size, label, path.display().to_string()));
             continue;
         }
-        match fs::remove_file(&path) {
+        let size = if is_dir { size } else { meta.len() };
+        let outcome = if recycle {
+            platform::move_to_recycle_bin(&path).map_err(|_| std::io::Error::other("recycle failed"))
+        } else if is_dir {
+            fs::remove_dir_all(&path)
+        } else {
+            fs::remove_file(&path)
+        };
+        match outcome {
             Ok(()) => {
-                report.freed += meta.len();
+                report.freed += size;
                 if category == Category::Temp {
                     if let Some(root) = &temp_root {
                         prune_empty_parents(&path, root);
                     }
                 }
+                let action = if recycle { history::Action::Recycled } else { history::Action::Deleted };
+                report.history.push(history::Entry::now(action, size, label, path.display().to_string()));
                 report.deleted.push(path);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => report.missing += 1,
-            Err(_) => report.failed += 1,
+            Err(_) => {
+                // A folder may be partly deleted when some files were in use.
+                if is_dir && !recycle {
+                    report.freed += size.saturating_sub(dir_size(&path));
+                }
+                report.failed += 1;
+                report.history.push(history::Entry::now(history::Action::Failed, size, label, path.display().to_string()));
+            }
         }
     }
     report
+}
+
+/// Permanently deletes the given files. Kept for callers that only handle files.
+#[cfg(test)]
+pub fn delete_files(files: Vec<(PathBuf, Category)>) -> DeleteReport {
+    let targets = files.into_iter().map(|(path, category)| DeleteTarget { path, category, is_dir: false, size: 0 }).collect();
+    delete_items(targets, false)
+}
+
+/// Size of all files under `path`, without following links.
+pub fn dir_size(path: &Path) -> u64 {
+    WalkDir::new(path)
+        .follow_links(false)
+        .into_iter()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_file())
+        .filter_map(|entry| entry.metadata().ok())
+        .map(|meta| meta.len())
+        .sum()
+}
+
+// ------------------------------------------------------------- Developer folders
+
+/// What kind of build/dependency folder `dir` is, judging by its name and the
+/// project files next to it. `None` for ordinary folders.
+fn dev_folder_kind(dir: &Path) -> Option<Category> {
+    let name = dir.file_name()?.to_str()?;
+    let parent = dir.parent()?;
+    let has = |file: &str| parent.join(file).is_file();
+    let has_ext = |extensions: &[&str]| {
+        fs::read_dir(parent)
+            .map(|entries| {
+                entries.flatten().any(|entry| {
+                    let path = entry.path();
+                    path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| extensions.iter().any(|e| ext.eq_ignore_ascii_case(e)))
+                })
+            })
+            .unwrap_or(false)
+    };
+    match name {
+        "node_modules" if has("package.json") => Some(Category::NodeModules),
+        ".next" if has("package.json") => Some(Category::NextBuild),
+        "target" if has("Cargo.toml") => Some(Category::RustTarget),
+        "bin" | "obj" if has_ext(&["csproj", "fsproj", "vbproj"]) => Some(Category::DotnetBuild),
+        "build" | ".gradle" if has("build.gradle") || has("build.gradle.kts") || has("settings.gradle") || has("settings.gradle.kts") => {
+            Some(Category::GradleBuild)
+        }
+        "__pycache__" => Some(Category::PyCache),
+        _ if dir.join("pyvenv.cfg").is_file() => Some(Category::PythonVenv),
+        _ => None,
+    }
+}
+
+/// Most recent change among the project's own files (the folder holding `dir`),
+/// ignoring build output, so an old project with a fresh `node_modules` still counts as old.
+fn project_last_change(dir: &Path) -> Option<SystemTime> {
+    let parent = dir.parent()?;
+    fs::read_dir(parent)
+        .ok()?
+        .flatten()
+        .filter(|entry| entry.path() != dir)
+        .filter_map(|entry| {
+            let meta = entry.metadata().ok()?;
+            if meta.is_dir() && dev_folder_kind(&entry.path()).is_some() {
+                return None;
+            }
+            meta.modified().ok()
+        })
+        .max()
+}
+
+fn folder_item(path: &Path, category: Category, modified: Option<SystemTime>, progress: &Progress) -> Option<Item> {
+    if !path.is_dir() || is_protected_system_path(path) {
+        return None;
+    }
+    progress.set_current(path);
+    let size = dir_size(path);
+    if size == 0 {
+        return None;
+    }
+    progress.files.fetch_add(1, Ordering::Relaxed);
+    progress.bytes.fetch_add(size, Ordering::Relaxed);
+    Some(Item::folder(path.to_path_buf(), size, category, modified))
+}
+
+fn dev_projects(root: &Path, min_age: Duration, progress: &Progress, out: &mut Vec<Item>) {
+    if is_protected_system_path(root) || !root.is_dir() {
+        return;
+    }
+    let cutoff = SystemTime::now().checked_sub(min_age);
+    let mut walker = WalkDir::new(root).follow_links(false).into_iter();
+    while let Some(entry) = walker.next() {
+        if progress.cancelled() {
+            break;
+        }
+        let Ok(entry) = entry else { continue };
+        if !entry.file_type().is_dir() {
+            continue;
+        }
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy();
+        if is_protected_system_path(path) || name == ".git" {
+            walker.skip_current_dir();
+            continue;
+        }
+        let Some(category) = dev_folder_kind(path) else { continue };
+        // Never look inside a build folder: it can be huge and holds nested projects.
+        walker.skip_current_dir();
+        // Fall back to the folder's own date when the project has no other files.
+        let last_change = project_last_change(path).or_else(|| entry.metadata().ok().and_then(|meta| meta.modified().ok()));
+        let old_enough = match (cutoff, last_change) {
+            (Some(cutoff), Some(changed)) => changed <= cutoff,
+            (None, _) => true,
+            (_, None) => true,
+        };
+        if old_enough {
+            out.extend(folder_item(path, category, last_change, progress));
+        }
+    }
+}
+
+/// Global developer caches, honouring the locations users may have customized.
+pub fn dev_global_caches() -> Vec<(PathBuf, Category)> {
+    let local = env_path("LOCALAPPDATA");
+    let profile = env_path("USERPROFILE").or_else(|| env_path("HOME"));
+    let custom_or = |var: &str, default: Option<PathBuf>| platform::user_env(var).map(PathBuf::from).or(default);
+    let mut caches = Vec::new();
+    let simple = [
+        ("npm_config_cache", local.as_ref().map(|base| base.join("npm-cache")), Category::Npm),
+        ("YARN_CACHE_FOLDER", local.as_ref().map(|base| base.join("Yarn").join("Cache")), Category::Yarn),
+        ("PIP_CACHE_DIR", local.as_ref().map(|base| base.join("pip").join("Cache")), Category::Pip),
+        ("NUGET_HTTP_CACHE_PATH", local.as_ref().map(|base| base.join("NuGet").join("v3-cache")), Category::NuGet),
+        ("NUGET_PACKAGES", profile.as_ref().map(|base| base.join(".nuget").join("packages")), Category::NuGetPackages),
+        ("GOCACHE", local.as_ref().map(|base| base.join("go-build")), Category::GoBuildCache),
+    ];
+    for (var, default, category) in simple {
+        if let Some(path) = custom_or(var, default) {
+            caches.push((path, category));
+        }
+    }
+    let gradle_home = custom_or("GRADLE_USER_HOME", profile.as_ref().map(|base| base.join(".gradle")));
+    if let Some(home) = gradle_home {
+        caches.push((home.join("caches"), Category::GradleCache));
+    }
+    if let Some(profile) = &profile {
+        caches.push((profile.join(".m2").join("repository"), Category::MavenRepo));
+    }
+    let cargo_home = custom_or("CARGO_HOME", profile.as_ref().map(|base| base.join(".cargo")));
+    if let Some(home) = cargo_home {
+        // Downloaded crates and git checkouts only; installed tools in `bin` are kept.
+        caches.push((home.join("registry").join("cache"), Category::CargoCache));
+        caches.push((home.join("registry").join("src"), Category::CargoCache));
+        caches.push((home.join("git").join("checkouts"), Category::CargoCache));
+    }
+    caches
+}
+
+/// WSL distributions and Docker Desktop keep Linux disks in `.vhdx` files that grow but
+/// never shrink by themselves. Listed for information only.
+pub fn virtual_disks() -> Vec<(PathBuf, u64)> {
+    let Some(local) = env_path("LOCALAPPDATA") else { return Vec::new() };
+    let mut disks = Vec::new();
+    if let Ok(packages) = fs::read_dir(local.join("Packages")) {
+        for package in packages.flatten() {
+            let disk = package.path().join("LocalState").join("ext4.vhdx");
+            if let Ok(meta) = fs::metadata(&disk) {
+                disks.push((disk, meta.len()));
+            }
+        }
+    }
+    for entry in WalkDir::new(local.join("Docker")).follow_links(false).max_depth(4).into_iter().filter_map(Result::ok) {
+        if entry.path().extension().is_some_and(|ext| ext.eq_ignore_ascii_case("vhdx")) {
+            if let Ok(meta) = entry.metadata() {
+                disks.push((entry.into_path(), meta.len()));
+            }
+        }
+    }
+    disks.sort_by_key(|(_, size)| std::cmp::Reverse(*size));
+    disks
 }
 
 /// Removes now-empty folders between a deleted file and `root` (exclusive).
@@ -714,6 +995,56 @@ mod tests {
         assert!(!file.exists());
         assert!(subdir.exists());
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_build_folders_and_skips_inside_them() {
+        let root = scratch_dir("dev");
+        let web = root.join("web");
+        fs::create_dir_all(web.join("node_modules/pkg/node_modules/inner")).unwrap();
+        fs::write(web.join("package.json"), b"{}").unwrap();
+        fs::write(web.join("node_modules/pkg/index.js"), vec![0u8; 300]).unwrap();
+        let rust = root.join("tool");
+        fs::create_dir_all(rust.join("target/debug")).unwrap();
+        fs::write(rust.join("Cargo.toml"), b"[package]").unwrap();
+        fs::write(rust.join("target/debug/app"), vec![0u8; 700]).unwrap();
+        // A folder named target without Cargo.toml is not touched.
+        fs::create_dir_all(root.join("photos/target")).unwrap();
+        fs::write(root.join("photos/target/me.jpg"), vec![0u8; 50]).unwrap();
+        let venv = root.join("py/.venv");
+        fs::create_dir_all(&venv).unwrap();
+        fs::write(venv.join("pyvenv.cfg"), b"home = x").unwrap();
+
+        let progress = Progress::default();
+        // Projects were just created, so a 30-day filter finds nothing.
+        let recent = run_scan(&ScanRequest::DevProjects { folder: root.clone(), min_age_days: 30 }, &progress);
+        assert!(recent.items.is_empty());
+        let result = run_scan(&ScanRequest::DevProjects { folder: root.clone(), min_age_days: 0 }, &progress);
+        let found: Vec<(Category, u64)> = result.items.iter().map(|item| (item.category, item.size)).collect();
+        assert_eq!(found, vec![(Category::RustTarget, 700), (Category::NodeModules, 300), (Category::PythonVenv, 8)]);
+        assert!(result.items.iter().all(|item| item.is_dir));
+
+        // Deleting a folder item removes the whole folder.
+        let targets: Vec<DeleteTarget> = result.items.iter().map(DeleteTarget::from).collect();
+        let report = delete_items(targets, false);
+        assert_eq!(report.deleted.len(), 3);
+        assert_eq!(report.freed, 1008);
+        assert_eq!(report.history.len(), 3);
+        assert!(!web.join("node_modules").exists());
+        assert!(web.join("package.json").exists());
+        assert!(root.join("photos/target/me.jpg").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn folder_targets_must_still_be_folders() {
+        let root = scratch_dir("kind");
+        fs::write(root.join("file"), b"x").unwrap();
+        let report =
+            delete_items(vec![DeleteTarget { path: root.join("file"), category: Category::NodeModules, is_dir: true, size: 1 }], false);
+        assert_eq!(report.missing, 1);
+        assert!(root.join("file").exists());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
