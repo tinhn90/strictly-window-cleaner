@@ -24,24 +24,55 @@ pub enum WinTask {
     DeliveryOptimization,
     WindowsTemp,
     ErrorReports,
+    DriverInstallers,
     ComponentStore,
     Hibernation,
+    HibernationReduced,
+    RestorePoints,
+    ReservedStorage,
+    CompactOs,
 }
 
 impl WinTask {
-    pub const ALL: [WinTask; 6] = [
+    pub const ALL: [WinTask; 11] = [
         WinTask::UpdateCache,
         WinTask::DeliveryOptimization,
         WinTask::WindowsTemp,
         WinTask::ErrorReports,
+        WinTask::DriverInstallers,
         WinTask::ComponentStore,
         WinTask::Hibernation,
+        WinTask::HibernationReduced,
+        WinTask::RestorePoints,
+        WinTask::ReservedStorage,
+        WinTask::CompactOs,
     ];
 
-    /// Selected when the page opens. DISM and turning off hibernation change how
-    /// Windows behaves, so the user has to choose them.
+    /// Selected when the page opens. Everything that changes how Windows behaves, or
+    /// removes something the user may still want, has to be chosen by the user.
     pub fn default_selected(self) -> bool {
-        !matches!(self, WinTask::ComponentStore | WinTask::Hibernation)
+        matches!(self, WinTask::UpdateCache | WinTask::DeliveryOptimization | WinTask::WindowsTemp | WinTask::ErrorReports)
+    }
+
+    /// Tasks that cannot run together: both change the hibernation file.
+    pub fn conflicts_with(self) -> Option<WinTask> {
+        match self {
+            WinTask::Hibernation => Some(WinTask::HibernationReduced),
+            WinTask::HibernationReduced => Some(WinTask::Hibernation),
+            _ => None,
+        }
+    }
+
+    /// What the page shows when the size cannot be measured beforehand.
+    pub fn unknown_size_hint(self, english: bool) -> Option<&'static str> {
+        let (vi, en) = match self {
+            WinTask::ComponentStore => ("Không ước tính trước được", "Not known in advance"),
+            WinTask::RestorePoints => ("Tùy số điểm khôi phục", "Depends on your restore points"),
+            WinTask::ReservedStorage => ("Thường khoảng 7 GB", "Usually about 7 GB"),
+            WinTask::CompactOs => ("Thường 2–5 GB", "Usually 2–5 GB"),
+            _ => return None,
+        };
+        Some(if english { en } else { vi })
     }
 
     pub fn id(self) -> &'static str {
@@ -50,8 +81,13 @@ impl WinTask {
             WinTask::DeliveryOptimization => "do",
             WinTask::WindowsTemp => "temp",
             WinTask::ErrorReports => "wer",
+            WinTask::DriverInstallers => "drivers",
             WinTask::ComponentStore => "dism",
             WinTask::Hibernation => "hiber",
+            WinTask::HibernationReduced => "hiber-reduced",
+            WinTask::RestorePoints => "restore",
+            WinTask::ReservedStorage => "reserved",
+            WinTask::CompactOs => "compactos",
         }
     }
 
@@ -66,7 +102,16 @@ impl WinTask {
             WinTask::WindowsTemp => ("Tệp tạm của Windows (cũ hơn 7 ngày)", "Windows temporary files (older than 7 days)"),
             WinTask::ErrorReports => ("Báo cáo lỗi Windows", "Windows error reports"),
             WinTask::ComponentStore => ("Dọn kho thành phần (DISM)", "Component store cleanup (DISM)"),
+            WinTask::DriverInstallers => {
+                ("Bộ cài driver đã giải nén (C:\\NVIDIA, C:\\AMD)", "Extracted driver installers (C:\\NVIDIA, C:\\AMD)")
+            }
             WinTask::Hibernation => ("Tắt ngủ đông (powercfg /h off)", "Turn off hibernation (powercfg /h off)"),
+            WinTask::HibernationReduced => {
+                ("Thu nhỏ tệp ngủ đông (powercfg /h /type reduced)", "Shrink the hibernation file (powercfg /h /type reduced)")
+            }
+            WinTask::RestorePoints => ("Giới hạn điểm khôi phục ở 5% ổ đĩa", "Limit restore points to 5% of the drive"),
+            WinTask::ReservedStorage => ("Tắt Bộ nhớ dự trữ (Reserved Storage)", "Turn off Reserved Storage"),
+            WinTask::CompactOs => ("Nén Windows (Compact OS)", "Compress Windows (Compact OS)"),
         };
         if english {
             en
@@ -101,6 +146,26 @@ impl WinTask {
                 "Xóa tệp hiberfil.sys (thường bằng 40–75% dung lượng RAM). Đồng thời tắt Ngủ đông và Khởi động nhanh (Fast Startup): máy bật từ trạng thái tắt sẽ chậm hơn vài giây, laptop không tự ngủ đông khi gần hết pin. Bật lại bất cứ lúc nào bằng lệnh powercfg /h on (quyền quản trị).",
                 "Deletes hiberfil.sys (usually 40–75% of your RAM size). Also turns off Hibernate and Fast Startup: starting from shutdown takes a few seconds longer, and laptops no longer hibernate when the battery runs low. Turn it back on any time with powercfg /h on (as administrator).",
             ),
+            WinTask::DriverInstallers => (
+                "Thư mục mà trình cài driver NVIDIA và AMD giải nén ra rồi để lại. Driver đã cài không bị ảnh hưởng; trình cài sẽ giải nén lại khi bạn cập nhật driver. Không đụng tới C:\\Intel.",
+                "Folders the NVIDIA and AMD driver installers extract and leave behind. Installed drivers are not affected; the installer extracts them again on the next update. C:\\Intel is left alone.",
+            ),
+            WinTask::HibernationReduced => (
+                "Giữ Khởi động nhanh (Fast Startup) nhưng tắt Ngủ đông, nên hiberfil.sys chỉ còn khoảng 20% RAM thay vì 40%+. Ước tính bên phải là khoảng một nửa tệp hiện tại. Không chọn cùng lúc với \"Tắt ngủ đông\". Hoàn tác bằng powercfg /h /type full.",
+                "Keeps Fast Startup but turns off Hibernate, so hiberfil.sys shrinks to about 20% of RAM instead of 40% or more. The estimate is about half of the current file. Cannot be combined with \"Turn off hibernation\". Undo with powercfg /h /type full.",
+            ),
+            WinTask::RestorePoints => (
+                "Đặt giới hạn dung lượng cho Bảo vệ hệ thống (vssadmin resize shadowstorage /maxsize=5%). Nếu điểm khôi phục đang dùng nhiều hơn, Windows sẽ xóa các điểm CŨ NHẤT. Điểm khôi phục mới vẫn được tạo bình thường.",
+                "Sets a size limit for System Protection (vssadmin resize shadowstorage /maxsize=5%). If restore points use more than that, Windows deletes the OLDEST ones. New restore points are still created as usual.",
+            ),
+            WinTask::ReservedStorage => (
+                "Windows giữ khoảng 7 GB để cài bản cập nhật. Tắt bằng DISM /Set-ReservedStorageState. Nếu đang có bản cập nhật chờ cài, dung lượng chỉ được trả lại sau lần cập nhật tới. Khi ổ đầy, cập nhật có thể thất bại; bật lại bằng /State:Enabled.",
+                "Windows keeps about 7 GB for installing updates. Turned off with DISM /Set-ReservedStorageState. If an update is pending, the space comes back only after the next update. When the drive is full, updates may fail; turn it back on with /State:Enabled.",
+            ),
+            WinTask::CompactOs => (
+                "Nén tệp hệ thống Windows và ứng dụng có sẵn (compact /compactos:always). Có thể mất 10–30 phút. Máy rất yếu có thể chậm đi chút ít. Hoàn tác bằng compact /compactos:never.",
+                "Compresses Windows system files and built-in apps (compact /compactos:always). Can take 10–30 minutes. Very slow PCs may become slightly slower. Undo with compact /compactos:never.",
+            ),
         };
         if english {
             en
@@ -123,7 +188,13 @@ impl WinTask {
                 let wer = program_data.join(r"Microsoft\Windows\WER");
                 vec![wer.join("ReportArchive"), wer.join("ReportQueue")]
             }
-            WinTask::ComponentStore | WinTask::Hibernation => Vec::new(),
+            WinTask::DriverInstallers => vec![system_drive().join("NVIDIA"), system_drive().join("AMD")],
+            WinTask::ComponentStore
+            | WinTask::Hibernation
+            | WinTask::HibernationReduced
+            | WinTask::RestorePoints
+            | WinTask::ReservedStorage
+            | WinTask::CompactOs => Vec::new(),
         }
     }
 }
@@ -132,13 +203,38 @@ fn system_root() -> PathBuf {
     std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
 }
 
-/// The hibernation file on the system drive. It exists only while hibernation is on.
-pub fn hiberfil() -> PathBuf {
-    let drive = std::env::var_os("SystemDrive")
+/// The root of the drive Windows is installed on, such as `C:\`.
+pub fn system_drive() -> PathBuf {
+    std::env::var_os("SystemDrive")
         .map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy())))
         .or_else(|| system_root().ancestors().last().map(Path::to_path_buf))
-        .unwrap_or_else(|| PathBuf::from("C:\\"));
-    drive.join("hiberfil.sys")
+        .unwrap_or_else(|| PathBuf::from("C:\\"))
+}
+
+/// The hibernation file on the system drive. It exists only while hibernation is on.
+pub fn hiberfil() -> PathBuf {
+    system_drive().join("hiberfil.sys")
+}
+
+/// The page file on the system drive. Normal users can read its size.
+pub fn pagefile_size() -> Option<u64> {
+    fs::metadata(system_drive().join("pagefile.sys")).ok().map(|meta| meta.len())
+}
+
+/// `C:` for `vssadmin`, which wants a drive letter without a backslash.
+fn system_drive_letter() -> String {
+    system_drive().to_string_lossy().trim_end_matches(['\\', '/']).to_string()
+}
+
+/// Runs a Windows tool and reports how much free space the system drive gained.
+fn free_space_gain(program: &Path, args: &[&str], result: &mut TaskResult) {
+    let drive = system_drive();
+    let before = crate::platform::free_space(&drive).unwrap_or(0);
+    if let Err(error) = run_hidden(program, args) {
+        result.error = Some(error);
+    }
+    let after = crate::platform::free_space(&drive).unwrap_or(0);
+    result.freed = after.saturating_sub(before);
 }
 
 fn hiberfil_size() -> u64 {
@@ -153,9 +249,12 @@ pub(crate) fn system32(tool: &str) -> PathBuf {
 /// Estimated size before running. `None` when the folder cannot be read without
 /// administrator rights or the task size is unknown (DISM).
 pub fn estimate(task: WinTask) -> Option<u64> {
-    if task == WinTask::Hibernation {
+    match task {
         // 0 means hibernation is already off.
-        return Some(hiberfil_size());
+        WinTask::Hibernation => return Some(hiberfil_size()),
+        // A reduced file is about half the size of a full one.
+        WinTask::HibernationReduced => return Some(hiberfil_size() / 2),
+        _ => {}
     }
     let folders = task.folders();
     if folders.is_empty() {
@@ -305,14 +404,37 @@ fn run_task(task: WinTask) -> TaskResult {
             }
             result.freed = before.saturating_sub(hiberfil_size());
         }
-        WinTask::ComponentStore => {
-            let drive = system_root();
-            let before = crate::platform::free_space(&drive).unwrap_or(0);
-            if let Err(error) = run_hidden(&system32("Dism.exe"), &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/Quiet"]) {
+        WinTask::HibernationReduced => {
+            let before = hiberfil_size();
+            if let Err(error) = run_hidden(&system32("powercfg.exe"), &["/hibernate", "/type", "reduced"]) {
                 result.error = Some(error);
             }
-            let after = crate::platform::free_space(&drive).unwrap_or(0);
-            result.freed = after.saturating_sub(before);
+            result.freed = before.saturating_sub(hiberfil_size());
+        }
+        WinTask::DriverInstallers => {
+            for folder in task.folders() {
+                let (freed, failed) = clear_folder_contents(&folder, None);
+                result.freed += freed;
+                result.failed += failed;
+                // The folder itself goes too once it is empty; a link is never followed.
+                if fs::symlink_metadata(&folder).is_ok_and(|meta| meta.is_dir()) {
+                    let _ = fs::remove_dir(&folder);
+                }
+            }
+        }
+        WinTask::ComponentStore => {
+            free_space_gain(&system32("Dism.exe"), &["/Online", "/Cleanup-Image", "/StartComponentCleanup", "/Quiet"], &mut result);
+        }
+        WinTask::RestorePoints => {
+            let drive = system_drive_letter();
+            let (for_arg, on_arg) = (format!("/For={drive}"), format!("/On={drive}"));
+            free_space_gain(&system32("vssadmin.exe"), &["Resize", "ShadowStorage", &for_arg, &on_arg, "/MaxSize=5%"], &mut result);
+        }
+        WinTask::ReservedStorage => {
+            free_space_gain(&system32("Dism.exe"), &["/Online", "/Set-ReservedStorageState", "/State:Disabled", "/Quiet"], &mut result);
+        }
+        WinTask::CompactOs => {
+            free_space_gain(&system32("compact.exe"), &["/CompactOS:always"], &mut result);
         }
     }
     result
@@ -363,7 +485,11 @@ pub(crate) fn write_result(mut file: fs::File, text: &str) -> i32 {
 /// admin request, so `main` starts the normal window instead.
 pub fn run_from_args(args: &[String]) -> Option<i32> {
     let position = args.iter().position(|arg| arg == ARG_TASKS)?;
-    let tasks: Vec<WinTask> = args.get(position + 1)?.split(',').filter_map(WinTask::from_id).collect();
+    let mut tasks: Vec<WinTask> = args.get(position + 1)?.split(',').filter_map(WinTask::from_id).collect();
+    // Never run two tasks that undo each other, whatever the command line says.
+    if tasks.contains(&WinTask::Hibernation) {
+        tasks.retain(|task| *task != WinTask::HibernationReduced);
+    }
     let file = match open_result_file(args) {
         Ok(file) => file,
         Err(code) => return Some(code),

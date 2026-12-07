@@ -330,7 +330,9 @@ impl CleanerApp {
                 self.relocate_loaded = false;
             }
         });
-        ui.add_space(6.0);
+        ui.add_space(14.0);
+        self.onedrive_card(ui);
+        ui.add_space(10.0);
         notice(
             ui,
             Tone::Info,

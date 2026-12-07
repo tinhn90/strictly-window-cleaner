@@ -458,3 +458,59 @@ pub fn run_self_as_admin(arguments: &str) -> Result<u32, RunAsError> {
 pub fn run_self_as_admin(_arguments: &str) -> Result<u32, RunAsError> {
     Err(RunAsError::Failed(-1))
 }
+
+/// Space a file really takes on disk, after NTFS or Windows (LZX) compression.
+/// Sparse files and cloud placeholders count only their stored part.
+#[cfg(windows)]
+pub fn size_on_disk(path: &Path, meta: &Metadata) -> u64 {
+    use windows_sys::Win32::Storage::FileSystem::{GetCompressedFileSizeW, INVALID_FILE_SIZE};
+    let path = wide(path);
+    let mut high = 0u32;
+    // SAFETY: `path` is NUL-terminated and `high` is a valid out pointer.
+    let low = unsafe { GetCompressedFileSizeW(path.as_ptr(), &mut high) };
+    if low == INVALID_FILE_SIZE && std::io::Error::last_os_error().raw_os_error() != Some(0) {
+        return meta.len();
+    }
+    (u64::from(high) << 32) | u64::from(low)
+}
+
+#[cfg(unix)]
+pub fn size_on_disk(_path: &Path, meta: &Metadata) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    meta.blocks() * 512
+}
+
+#[cfg(not(any(windows, unix)))]
+pub fn size_on_disk(_path: &Path, meta: &Metadata) -> u64 {
+    meta.len()
+}
+
+/// Starts a program the way Explorer would (`ShellExecuteEx`), so programs that ask
+/// for administrator rights in their manifest show the UAC prompt instead of failing.
+/// Does not wait for the program to finish.
+#[cfg(windows)]
+pub fn shell_execute(file: &str, parameters: &str) -> Result<(), i32> {
+    use windows_sys::Win32::UI::{
+        Shell::{ShellExecuteExW, SHELLEXECUTEINFOW},
+        WindowsAndMessaging::SW_SHOWNORMAL,
+    };
+    let file = wide(file);
+    let parameters = wide(parameters);
+    // SAFETY: an all-zero SHELLEXECUTEINFOW is a valid "no options" value.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
+    // SAFETY: `info` is initialized and the strings it points to outlive the call.
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(-1))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn shell_execute(_file: &str, _parameters: &str) -> Result<(), i32> {
+    Err(-1)
+}
