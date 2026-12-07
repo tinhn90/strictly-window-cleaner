@@ -219,7 +219,7 @@ pub struct CleanerApp {
     cache_infos: Vec<CacheInfo>,
     relocate_loaded: bool,
     // Windows cleanup page.
-    win_selected: [bool; 5],
+    win_selected: [bool; 6],
     win_estimates: Option<Vec<Option<u64>>>,
     windows_old: Option<PathBuf>,
     win_results: Vec<TaskResult>,
@@ -444,7 +444,7 @@ impl CleanerApp {
             folder_infos: Vec::new(),
             cache_infos: Vec::new(),
             relocate_loaded: false,
-            win_selected: [true, true, true, true, false],
+            win_selected: admin::WinTask::ALL.map(admin::WinTask::default_selected),
             win_estimates: None,
             windows_old: None,
             win_results: Vec::new(),

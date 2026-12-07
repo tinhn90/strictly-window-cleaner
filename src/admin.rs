@@ -25,11 +25,24 @@ pub enum WinTask {
     WindowsTemp,
     ErrorReports,
     ComponentStore,
+    Hibernation,
 }
 
 impl WinTask {
-    pub const ALL: [WinTask; 5] =
-        [WinTask::UpdateCache, WinTask::DeliveryOptimization, WinTask::WindowsTemp, WinTask::ErrorReports, WinTask::ComponentStore];
+    pub const ALL: [WinTask; 6] = [
+        WinTask::UpdateCache,
+        WinTask::DeliveryOptimization,
+        WinTask::WindowsTemp,
+        WinTask::ErrorReports,
+        WinTask::ComponentStore,
+        WinTask::Hibernation,
+    ];
+
+    /// Selected when the page opens. DISM and turning off hibernation change how
+    /// Windows behaves, so the user has to choose them.
+    pub fn default_selected(self) -> bool {
+        !matches!(self, WinTask::ComponentStore | WinTask::Hibernation)
+    }
 
     pub fn id(self) -> &'static str {
         match self {
@@ -38,6 +51,7 @@ impl WinTask {
             WinTask::WindowsTemp => "temp",
             WinTask::ErrorReports => "wer",
             WinTask::ComponentStore => "dism",
+            WinTask::Hibernation => "hiber",
         }
     }
 
@@ -52,6 +66,7 @@ impl WinTask {
             WinTask::WindowsTemp => ("Tệp tạm của Windows (cũ hơn 7 ngày)", "Windows temporary files (older than 7 days)"),
             WinTask::ErrorReports => ("Báo cáo lỗi Windows", "Windows error reports"),
             WinTask::ComponentStore => ("Dọn kho thành phần (DISM)", "Component store cleanup (DISM)"),
+            WinTask::Hibernation => ("Tắt ngủ đông (powercfg /h off)", "Turn off hibernation (powercfg /h off)"),
         };
         if english {
             en
@@ -82,6 +97,10 @@ impl WinTask {
                 "Gỡ các phiên bản cũ của thành phần Windows đã được thay thế, bằng công cụ DISM của Windows. Có thể mất 5–20 phút. Sau khi dọn sẽ không gỡ được các bản cập nhật đã cài.",
                 "Removes superseded versions of Windows components with Windows' DISM tool. Can take 5–20 minutes. Installed updates can no longer be uninstalled afterwards.",
             ),
+            WinTask::Hibernation => (
+                "Xóa tệp hiberfil.sys (thường bằng 40–75% dung lượng RAM). Đồng thời tắt Ngủ đông và Khởi động nhanh (Fast Startup): máy bật từ trạng thái tắt sẽ chậm hơn vài giây, laptop không tự ngủ đông khi gần hết pin. Bật lại bất cứ lúc nào bằng lệnh powercfg /h on (quyền quản trị).",
+                "Deletes hiberfil.sys (usually 40–75% of your RAM size). Also turns off Hibernate and Fast Startup: starting from shutdown takes a few seconds longer, and laptops no longer hibernate when the battery runs low. Turn it back on any time with powercfg /h on (as administrator).",
+            ),
         };
         if english {
             en
@@ -104,13 +123,27 @@ impl WinTask {
                 let wer = program_data.join(r"Microsoft\Windows\WER");
                 vec![wer.join("ReportArchive"), wer.join("ReportQueue")]
             }
-            WinTask::ComponentStore => Vec::new(),
+            WinTask::ComponentStore | WinTask::Hibernation => Vec::new(),
         }
     }
 }
 
 fn system_root() -> PathBuf {
     std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+}
+
+/// The hibernation file on the system drive. It exists only while hibernation is on.
+pub fn hiberfil() -> PathBuf {
+    let drive = std::env::var_os("SystemDrive")
+        .map(|drive| PathBuf::from(format!("{}\\", drive.to_string_lossy())))
+        .or_else(|| system_root().ancestors().last().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("C:\\"));
+    drive.join("hiberfil.sys")
+}
+
+fn hiberfil_size() -> u64 {
+    // Reading the size works for normal users even though the file itself is locked.
+    fs::metadata(hiberfil()).map(|meta| meta.len()).unwrap_or(0)
 }
 
 pub(crate) fn system32(tool: &str) -> PathBuf {
@@ -120,6 +153,10 @@ pub(crate) fn system32(tool: &str) -> PathBuf {
 /// Estimated size before running. `None` when the folder cannot be read without
 /// administrator rights or the task size is unknown (DISM).
 pub fn estimate(task: WinTask) -> Option<u64> {
+    if task == WinTask::Hibernation {
+        // 0 means hibernation is already off.
+        return Some(hiberfil_size());
+    }
     let folders = task.folders();
     if folders.is_empty() {
         return None;
@@ -260,6 +297,13 @@ fn run_task(task: WinTask) -> TaskResult {
                 result.freed += freed;
                 result.failed += failed;
             }
+        }
+        WinTask::Hibernation => {
+            let before = hiberfil_size();
+            if let Err(error) = run_hidden(&system32("powercfg.exe"), &["/hibernate", "off"]) {
+                result.error = Some(error);
+            }
+            result.freed = before.saturating_sub(hiberfil_size());
         }
         WinTask::ComponentStore => {
             let drive = system_root();
