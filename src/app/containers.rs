@@ -1,4 +1,4 @@
-//! Docker cleanup and WSL/Docker virtual disk compaction, shown on the developer page.
+//! Docker cleanup and WSL/Docker virtual disk compaction, shown on the WSL & Docker page.
 
 use super::*;
 use docker::{DockerError, DockerTask};
@@ -29,11 +29,7 @@ impl CleanerApp {
         let english = self.english;
         let freed: u64 = results.iter().map(|r| r.freed).sum();
         let errors = results.iter().filter(|r| r.error.is_some()).count();
-        let entries: Vec<_> = results
-            .iter()
-            .map(|r| history::Entry::now(history::Action::Docker, r.freed, r.task.title(true), r.error.clone().unwrap_or_default()))
-            .collect();
-        let _ = history::append(&entries);
+        let _ = history::append(&wizard::docker_entries(&results));
         self.history_loaded = false;
         let text = if english {
             format!("Docker cleanup freed {}. Compact the Docker disk below to give the space back to Windows.", format_size(freed))

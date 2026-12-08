@@ -2,24 +2,38 @@
 
 A lightweight, portable Windows cleanup utility built with Rust. Strictly Window Cleaner helps you review temporary data and locate large files without scanning or modifying protected Windows system files.
 
-![Strictly Window Cleaner overview page](assets/screenshots/overview.png)
+![Strictly Window Cleaner cleanup wizard](assets/screenshots/overview.png)
 
 > The app can permanently delete files, change where Windows keeps your personal folders, and run Windows cleanup tasks with administrator rights. Review every scan result before confirming, keep a backup of important data, and read the [Disclaimer](#disclaimer) before use.
 
 ## Features
 
-- Scan the current user's temporary folder (`%TEMP%`) and supported browser caches for Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, and Firefox. Only temporary files left unchanged for at least 1 day (adjustable to 3, 7, or 30 days) are offered, so files an installer or running app still needs are left alone.
-- Optionally scan known user-data caches for Discord, Slack, Microsoft Teams, and Visual Studio Code.
-- Optionally scan selected developer caches, including npm, Yarn, Python pip, and the .NET HTTP cache.
-- Also scan Windows thumbnail/icon caches, DirectX/NVIDIA/AMD shader caches, known user app logs older than 30 days, old app crash dumps, and installers in Downloads (`.exe`, `.msi`, `.msix`, `.appx`, `.iso`) unchanged for 30 days. All five are selected by default and can be turned off in Scan options. Old installers are marked "Review": keep any you cannot download again.
-- Find large files (100 MB, 250 MB, 500 MB, 1 GB, or 5 GB and up) in a folder you choose. This search is separate from the cache cleanup.
+### Cleanup wizard
+
+The main screen is a step-by-step wizard. It scans, shows what it found one step at a time, cleans everything you chose in one go, and ends with a report.
+
+1. **Drives.** The system drive (`C:`) is always scanned. Tick other drives (`D:`, `E:`, …) to also look for build folders of old projects there. Choose the sections to include: **Temporary files & caches** (always on), **For developers**, and **Windows cleanup (administrator)**. Advanced options set the minimum age of temporary files (1, 3, 7, or 30 days) and of old projects (30, 90, 180, or 365 days).
+2. **Temporary files & caches.** `%TEMP%`, browser caches (Chrome, Edge, Brave, Vivaldi, Opera, Opera GX, Firefox), Discord, Slack, Teams and VS Code caches, Windows thumbnail and icon caches, DirectX/NVIDIA/AMD shader caches, app logs and crash dumps older than 30 days, installers in Downloads (`.exe`, `.msi`, `.msix`, `.appx`, `.iso`) unchanged for 30 days, and the Recycle Bin.
+3. **For developers** (if chosen). Build folders of old projects, global tool caches, downloaded AI models, and Docker (see below).
+4. **Windows cleanup** (if chosen). Windows' own caches, with administrator rights (see below).
+5. **Confirm.** A summary of everything chosen and the space it should free.
+6. **Report.** Files and folders deleted, space freed per section, free space on the system drive before and after, anything that failed, and links to the other tools.
+
+On every review step, items are grouped by kind (for example "Chrome cache" or "node_modules"). Groups marked **Safe** (recognized caches that are rebuilt automatically) are ticked by default. Groups marked **Review** (temporary files, logs, crash dumps, old installers, AI models, Python environments, the Maven repository, NuGet packages, the Recycle Bin, Docker images and volumes, and Windows tasks that turn off a feature or run for a long time) start unticked: tick them one by one, or tick **Clean this whole group**. Expand a group to see its largest items and open their location in File Explorer. Files chosen in the wizard are deleted permanently; files in use are skipped.
+
+The other features need you to decide item by item, so they stay out of the wizard and are listed under **Tools** in the sidebar and on the report.
+
+### Large and duplicate files
+
+- Find large files (100 MB, 250 MB, 500 MB, 1 GB, or 5 GB and up) in a folder you choose.
 - Find duplicate files (1 MB, 10 MB, 100 MB, or 1 GB and up) in a folder you choose. Files are grouped by size, then by a hash of their first 64 KB, and finally compared byte by byte, so only truly identical files are reported. In each group the oldest copy is kept and only the extra copies are listed, marked "Careful". Before deleting a copy, the app checks again that the kept copy still exists. Folders managed by tools or apps (`node_modules`, `AppData`, and folders whose name starts with a dot, such as `.git`) are skipped.
-- Watch scan progress live and stop a scan at any time.
-- Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
-- See how much the Recycle Bin holds before you empty it, after a separate confirmation.
-- Optionally inspect the total sizes of `Windows.old`, `Windows\WinSxS`, and `Windows\Installer` after a warning. This is read-only; files in these folders are never offered for deletion.
-- Choose, for each deletion, between deleting permanently and moving to the Recycle Bin. Large files and duplicate copies go to the Recycle Bin by default.
-- Keep a cleanup history: every deletion, recycle, Windows cleanup, and folder move is logged to `%LOCALAPPDATA%\StrictlyWindowCleaner\history.csv`, which opens in Excel.
+- Watch scan progress live and stop a scan at any time. Search the results by name, folder, or group, show or hide each review level, and open a file's location in File Explorer.
+- Nothing is selected for you. Choose, for each deletion, between deleting permanently and moving to the Recycle Bin; large files and duplicate copies go to the Recycle Bin by default.
+
+### Other
+
+- Optionally inspect the total sizes of `Windows.old`, `Windows\WinSxS`, and `Windows\Installer` from the wizard report, after a warning. This is read-only; files in these folders are never offered for deletion.
+- Keep a cleanup history: every deletion, Windows cleanup, Docker cleanup, and folder move is logged to `%LOCALAPPDATA%\StrictlyWindowCleaner\history.csv`, which opens in Excel.
 
 ### Disk usage
 
@@ -29,13 +43,13 @@ A lightweight, portable Windows cleanup utility built with Rust. Strictly Window
 
 ### For developers
 
-Every item is listed in the results so you choose what to delete.
+These are part of the wizard's developer step. Docker cleanup and virtual disk compaction are also on the **WSL & Docker** tool page.
 
-- Build output and dependencies in projects not changed for a chosen time (30, 90, 180, or 365 days, or any age). A folder is only recognized next to its project file: `node_modules` and `.next` (package.json), `target` (Cargo.toml), `bin` and `obj` (.csproj, .fsproj, .vbproj), `build` and `.gradle` (Gradle), Python virtual environments (pyvenv.cfg), and `__pycache__`. The scan never looks inside these folders or inside `.git`.
+- Build output and dependencies in projects not changed for a chosen time (30, 90, 180, or 365 days). The wizard searches the system drive and any other drive you tick, but skips folders where apps and games keep their own files (`AppData`, Steam, Epic, GOG, Riot and Xbox game libraries) and hidden folders such as `.vscode`. A folder is only recognized next to its project file: `node_modules` and `.next` (package.json), `target` (Cargo.toml), `bin` and `obj` (.csproj, .fsproj, .vbproj), `build` and `.gradle` (Gradle), Python virtual environments (pyvenv.cfg), and `__pycache__`. The scan never looks inside these folders or inside `.git`.
 - Global caches, one row each: npm, Yarn, pip, NuGet HTTP cache and global packages, Gradle, Maven, Cargo downloads (installed tools in `.cargo\bin` are kept), and the Go build cache. Custom locations set through each tool's environment variable are honored.
 - Downloaded AI models in the same list: Ollama (`~\.ollama\models` or `OLLAMA_MODELS`), Hugging Face (`~\.cache\huggingface\hub`, `HF_HOME` or `HF_HUB_CACHE`), and LM Studio (`~\.lmstudio\models`). They are marked "Review", because a deleted model must be downloaded again.
 - Docker cleanup with Docker's own `prune` commands, after a `docker system df` overview: stopped containers, dangling images, and build cache are selected by default; all unused images and unused volumes must be chosen explicitly, and volumes come with a data-loss warning. Docker Desktop (or Docker Engine) must be running.
-- Compact WSL and Docker Desktop `.vhdx` disks, which grow but never shrink by themselves. The app can first run `fstrim` in each WSL distribution, then runs `wsl --shutdown`, skips disks still in use, and asks for administrator rights only for the compaction itself. An elevated copy of the app attaches each disk read-only with Windows' `diskpart`, runs `compact vdisk`, and detaches it. It only accepts disks it finds itself in the WSL and Docker folders. Nothing inside the disks is deleted.
+- On the **WSL & Docker** page: compact WSL and Docker Desktop `.vhdx` disks, which grow but never shrink by themselves. The app can first run `fstrim` in each WSL distribution, then runs `wsl --shutdown`, skips disks still in use, and asks for administrator rights only for the compaction itself. An elevated copy of the app attaches each disk read-only with Windows' `diskpart`, runs `compact vdisk`, and detaches it. It only accepts disks it finds itself in the WSL and Docker folders. Nothing inside the disks is deleted.
 
 ### Move data to another drive
 
@@ -58,7 +72,7 @@ Every item is listed in the results so you choose what to delete.
 
 ### Windows cleanup (administrator)
 
-The app always runs as a normal user. When you choose to clean these items, Windows shows a UAC prompt, and the app starts a second copy of itself with administrator rights that runs only the tasks you selected and then exits.
+This is the wizard's Windows step. The first four items are marked Safe and ticked by default; the rest are marked Review. The app always runs as a normal user. When the wizard cleans these items, Windows shows one UAC prompt, and the app starts a second copy of itself with administrator rights that runs only the tasks you selected and then exits.
 
 - Windows Update download cache. Windows Update and BITS are stopped while cleaning, then restarted.
 - Delivery Optimization cache, cleaned with the official `Delete-DeliveryOptimizationCache` command.
@@ -72,8 +86,8 @@ The app always runs as a normal user. When you choose to clean these items, Wind
 - Turn off Reserved Storage (about 7 GB) with `DISM /Online /Set-ReservedStorageState /State:Disabled`.
 - Compress Windows itself with `compact /compactos:always` (usually 2–5 GB). Undo with `compact /compactos:never`.
 - Everything from the driver installers down is not selected by default.
-- A page file card shows the size of `pagefile.sys` and opens Windows' virtual memory settings. The app never changes the page file itself.
-- If `Windows.old` exists, the app links to Windows Settings › Storage to remove it.
+- The wizard report shows the size of `pagefile.sys` and opens Windows' virtual memory settings. The app never changes the page file itself.
+- If `Windows.old` exists, the report links to Windows Settings › Storage to remove it.
 
 System tools are started by their full path in `System32`. While running as administrator, the app re-checks that each path still lies inside the folder being cleaned before deleting, so a folder swapped for a junction is never followed.
 
@@ -83,23 +97,23 @@ System tools are started by their full path in `System32`. While running as admi
 
 ## Screenshots
 
-Taken from a test run with sample data, in English. The interface is also available in Vietnamese.
+Taken from a test run with sample data, in English. The interface is also available in Vietnamese. Screenshots of the tool pages were taken before the wizard and show the earlier sidebar.
 
 <table>
-<tr><td width="50%"><img src="assets/screenshots/scan-results.png" alt="Scan results: review level, group and location of each item"><br><sub><b>Scan results: review level, group and location of each item</b></sub></td><td width="50%"><img src="assets/screenshots/scan-options.png" alt="Scan options: additional cleanup folders, all selected by default"><br><sub><b>Scan options: additional cleanup folders, all selected by default</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/wizard-review.png" alt="Wizard: safe groups are ticked, groups to review are not"><br><sub><b>Wizard: safe groups are ticked, groups to review are not</b></sub></td><td width="50%"><img src="assets/screenshots/wizard-windows.png" alt="Wizard: Windows cleanup with administrator rights"><br><sub><b>Wizard: Windows cleanup with administrator rights</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/wizard-confirm.png" alt="Wizard: confirm before cleaning"><br><sub><b>Wizard: confirm before cleaning</b></sub></td><td width="50%"><img src="assets/screenshots/wizard-report.png" alt="Wizard report: space freed, with links to the other tools"><br><sub><b>Wizard report: space freed, with links to the other tools</b></sub></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/scan-results.png" alt="Large files: review level, group and location of each item"><br><sub><b>Large files: review level, group and location of each item</b></sub></td><td width="50%"><img src="assets/screenshots/duplicates.png" alt="Duplicate files: extra copies of identical files"><br><sub><b>Duplicate files: extra copies of identical files</b></sub></td></tr>
 <tr><td width="50%"><img src="assets/screenshots/disk-usage.png" alt="Disk usage: folders sorted by size"><br><sub><b>Disk usage: folders sorted by size</b></sub></td><td width="50%"><img src="assets/screenshots/history.png" alt="Cleanup history, also saved as CSV"><br><sub><b>Cleanup history, also saved as CSV</b></sub></td></tr>
 <tr><td width="50%"><img src="assets/screenshots/docker-cleanup.png" alt="Docker cleanup with docker … prune"><br><sub><b>Docker cleanup with docker … prune</b></sub></td><td width="50%"><img src="assets/screenshots/virtual-disks.png" alt="Compact WSL and Docker virtual disks"><br><sub><b>Compact WSL and Docker virtual disks</b></sub></td></tr>
 <tr><td width="50%"><img src="assets/screenshots/move-folders.png" alt="Move personal folders to another drive"><br><sub><b>Move personal folders to another drive</b></sub></td><td width="50%"><img src="assets/screenshots/move-caches.png" alt="Move developer caches, one by one or all at once"><br><sub><b>Move developer caches, one by one or all at once</b></sub></td></tr>
-<tr><td width="50%"><img src="assets/screenshots/windows-cleanup.png" alt="Windows cleanup with administrator rights"><br><sub><b>Windows cleanup with administrator rights</b></sub></td><td width="50%"><img src="assets/screenshots/windows-space-savers.png" alt="Restore points, Reserved Storage, Compact OS and the page file"><br><sub><b>Restore points, Reserved Storage, Compact OS and the page file</b></sub></td></tr>
-<tr><td width="50%"><img src="assets/screenshots/duplicates.png" alt="Duplicate files: extra copies of identical files"><br><sub><b>Duplicate files: extra copies of identical files</b></sub></td><td width="50%"><img src="assets/screenshots/compress-folders.png" alt="Compress folders with Windows' LZX compression"><br><sub><b>Compress folders with Windows' LZX compression</b></sub></td></tr>
-<tr><td width="50%"><img src="assets/screenshots/ai-models.png" alt="Developer caches and downloaded AI models"><br><sub><b>Developer caches and downloaded AI models</b></sub></td><td></td></tr>
+<tr><td width="50%"><img src="assets/screenshots/compress-folders.png" alt="Compress folders with Windows' LZX compression"><br><sub><b>Compress folders with Windows' LZX compression</b></sub></td><td></td></tr>
 </table>
 
 ## Safety and scope
 
-- The app scans and recommends items; you choose what to delete and confirm before deletion.
-- Selected files are permanently deleted. They are not moved to the Recycle Bin.
-- "Select shown" never selects large files or duplicate copies. Each must be ticked one by one, and the confirmation asks you to state that you checked them.
+- The app scans and recommends items; you choose what to delete and confirm before deletion. The wizard only ticks Safe groups for you.
+- Files chosen in the wizard are permanently deleted. They are not moved to the Recycle Bin.
+- Large files and duplicate copies are never part of the wizard. On their own page, "Select shown" never selects them. Each must be ticked one by one, and the confirmation asks you to state that you checked them.
 - Cloud-only OneDrive files (Files On-Demand) and files with the System attribute are never listed, because deleting a cloud-only file would also delete it from OneDrive.
 - Each file is checked again right before deletion. Folders, links, and protected locations are never deleted. Empty folders left behind in `%TEMP%` are removed.
 - Browser cookies, passwords, and browsing history are not scanned or deleted.
@@ -110,7 +124,7 @@ Taken from a test run with sample data, in English. The interface is also availa
 - Files locked by a running application are skipped and reported separately from files that no longer exist. Close browsers and chat apps before cleaning to free more space.
 - Optional user application crash dumps are limited to files older than 30 days. Crash dumps can contain diagnostic information.
 - Optional app logs are limited to known user-profile log folders and files older than 30 days. Logs can contain useful diagnostic details.
-- npm global modules and the `uv` cache are excluded. The global NuGet package store is only listed on the developer page, where you choose it yourself.
+- npm global modules and the `uv` cache are excluded. The global NuGet package store is marked Review in the wizard, so it is only cleaned if you tick it.
 - The registry is never cleaned. Registry cleaners give no measurable benefit and can break apps or Windows.
 
 ## Run the portable app

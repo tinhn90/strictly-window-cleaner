@@ -199,11 +199,6 @@ pub enum ScanRequest {
         folder: PathBuf,
         min_size: u64,
     },
-    /// Build output and dependency folders in projects not changed for `min_age_days`.
-    DevProjects {
-        folder: PathBuf,
-        min_age_days: u64,
-    },
     /// Global developer caches, one row per cache.
     DevCaches,
     /// Files with identical contents in a folder.
@@ -660,9 +655,6 @@ pub fn run_scan(request: &ScanRequest, progress: &Progress) -> ScanResult {
             items = found;
             skipped_cloud += skipped;
         }
-        ScanRequest::DevProjects { folder, min_age_days } => {
-            dev_projects(folder, DAY * *min_age_days as u32, progress, &mut items);
-        }
         ScanRequest::DevCaches => {
             for (path, category) in dev_global_caches() {
                 if progress.cancelled() {
@@ -862,7 +854,27 @@ fn folder_item(path: &Path, category: Category, modified: Option<SystemTime>, pr
     Some(Item::folder(path.to_path_buf(), size, category, modified))
 }
 
-fn dev_projects(root: &Path, min_age: Duration, progress: &Progress, out: &mut Vec<Item>) {
+/// Folders where installed apps and games keep their own files. A `node_modules` in there
+/// belongs to the app, not to a project of the user, so the cleanup wizard never looks inside.
+const APP_FOLDER_NAMES: [&str; 7] = ["AppData", "SteamLibrary", "steamapps", "Epic Games", "XboxGames", "GOG Games", "Riot Games"];
+
+/// Old project build folders under each root, for the cleanup wizard. Unlike a scan of a folder the
+/// user picked, app folders (AppData, game libraries) and hidden folders such as `.vscode` are skipped.
+pub fn wizard_dev_projects(roots: &[PathBuf], min_age_days: u64, progress: &Progress) -> Vec<Item> {
+    let mut items = Vec::new();
+    for root in roots {
+        if progress.cancelled() {
+            break;
+        }
+        dev_projects(root, DAY * min_age_days as u32, true, progress, &mut items);
+    }
+    let mut seen = HashSet::new();
+    items.retain(|item| seen.insert(item.path_lower.clone()));
+    items.sort_by_key(|item| std::cmp::Reverse(item.size));
+    items
+}
+
+fn dev_projects(root: &Path, min_age: Duration, skip_app_folders: bool, progress: &Progress, out: &mut Vec<Item>) {
     if is_protected_system_path(root) || !root.is_dir() {
         return;
     }
@@ -882,7 +894,14 @@ fn dev_projects(root: &Path, min_age: Duration, progress: &Progress, out: &mut V
             walker.skip_current_dir();
             continue;
         }
-        let Some(category) = dev_folder_kind(path) else { continue };
+        progress.set_current(path);
+        let Some(category) = dev_folder_kind(path) else {
+            let app_folder = name.starts_with(['.', '$']) || APP_FOLDER_NAMES.iter().any(|app| name.eq_ignore_ascii_case(app));
+            if skip_app_folders && entry.depth() > 0 && app_folder {
+                walker.skip_current_dir();
+            }
+            continue;
+        };
         // Never look inside a build folder: it can be huge and holds nested projects.
         walker.skip_current_dir();
         // Fall back to the folder's own date when the project has no other files.
@@ -1053,6 +1072,14 @@ mod tests {
         assert_eq!(format_size(3 * 1024 * 1024 * 1024), "3 GB");
     }
 
+    /// Every build folder under `root`, without the wizard's app-folder guard.
+    fn project_scan(root: &Path, min_age_days: u64, progress: &Progress) -> ScanResult {
+        let mut items = Vec::new();
+        dev_projects(root, DAY * min_age_days as u32, false, progress, &mut items);
+        items.sort_by_key(|item| std::cmp::Reverse(item.size));
+        ScanResult { items, cancelled: false, skipped_cloud: 0 }
+    }
+
     fn scratch_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("swc-test-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1128,9 +1155,9 @@ mod tests {
 
         let progress = Progress::default();
         // Projects were just created, so a 30-day filter finds nothing.
-        let recent = run_scan(&ScanRequest::DevProjects { folder: root.clone(), min_age_days: 30 }, &progress);
+        let recent = project_scan(&root, 30, &progress);
         assert!(recent.items.is_empty());
-        let result = run_scan(&ScanRequest::DevProjects { folder: root.clone(), min_age_days: 0 }, &progress);
+        let result = project_scan(&root, 0, &progress);
         let found: Vec<(Category, u64)> = result.items.iter().map(|item| (item.category, item.size)).collect();
         assert_eq!(found, vec![(Category::RustTarget, 700), (Category::NodeModules, 300), (Category::PythonVenv, 8)]);
         assert!(result.items.iter().all(|item| item.is_dir));
@@ -1144,6 +1171,25 @@ mod tests {
         assert!(!web.join("node_modules").exists());
         assert!(web.join("package.json").exists());
         assert!(root.join("photos/target/me.jpg").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn wizard_skips_app_and_hidden_folders() {
+        let root = scratch_dir("wizard-dev");
+        for project in ["code/site", "AppData/Local/tool", ".vscode/extensions/ext", "SteamLibrary/game"] {
+            let dir = root.join(project);
+            fs::create_dir_all(dir.join("node_modules/pkg")).unwrap();
+            fs::write(dir.join("package.json"), b"{}").unwrap();
+            fs::write(dir.join("node_modules/pkg/index.js"), vec![0u8; 100]).unwrap();
+        }
+        let progress = Progress::default();
+        let found = wizard_dev_projects(std::slice::from_ref(&root), 0, &progress);
+        let paths: Vec<PathBuf> = found.iter().map(|item| item.path.clone()).collect();
+        assert_eq!(paths, vec![root.join("code/site/node_modules")]);
+        // Without the guard every project is found.
+        let all = project_scan(&root, 0, &progress);
+        assert_eq!(all.items.len(), 4);
         fs::remove_dir_all(root).unwrap();
     }
 

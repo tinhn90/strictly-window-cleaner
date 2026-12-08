@@ -3,12 +3,13 @@
 mod apps_page;
 mod compress_page;
 mod containers;
-mod dev;
+mod containers_page;
 mod history_page;
 mod onedrive_card;
 mod relocate_page;
 mod space;
 mod windows;
+mod wizard;
 
 use crate::{
     admin::{self, TaskResult},
@@ -25,7 +26,7 @@ use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Stroke};
 use egui_extras::{Column, TableBuilder};
 use std::{
     collections::{BTreeMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::Ordering,
         mpsc::{self, Receiver, Sender},
@@ -64,16 +65,17 @@ fn tr(english: bool, vi: &'static str, en: &'static str) -> &'static str {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Home,
-    Dev,
-    Windows,
-    Results,
+    /// The cleanup wizard, including its final report.
+    Wizard,
+    /// Large and duplicate files, with their results.
+    Find,
     Space,
     Compress,
     Apps,
     Relocate,
+    /// Docker cleanup and WSL/Docker virtual disks.
+    Containers,
     History,
-    Options,
 }
 
 /// The single background task that may run at a time.
@@ -81,14 +83,13 @@ enum Page {
 enum Job {
     Scan,
     Delete,
-    QueryBin,
-    EmptyBin,
+    /// The cleanup wizard scanning or cleaning.
+    Wizard,
     InspectProtected,
     Analyze,
     Measure,
     Move,
     SetCache,
-    Admin,
     DockerCheck,
     DockerClean,
     Compact,
@@ -117,16 +118,14 @@ pub struct CacheInfo {
 enum WorkerMsg {
     Scanned(ScanResult),
     Deleted(DeleteReport),
-    BinInfo(Option<RecycleBinInfo>),
-    BinEmptied(EmptyOutcome),
+    WizardScanned(Box<wizard::Found>),
+    WizardDone(Box<wizard::Outcome>),
     ProtectedSizes(Vec<(String, u64, bool)>),
     Analyzed(analyzer::Tree),
     RelocateInfo(Vec<FolderInfo>, Vec<CacheInfo>),
     Moved(KnownFolder, Result<MoveReport, MoveError>),
     CacheSet(DevCache, Result<u64, i32>),
     CachesSet(Vec<(DevCache, Result<u64, i32>)>),
-    Estimates(Vec<Option<u64>>, Option<PathBuf>),
-    AdminDone(Result<Vec<TaskResult>, admin::RunError>),
     DockerUsage(Result<Vec<docker::Usage>, docker::DockerError>),
     DockerCleaned(Vec<docker::TaskResult>, Result<Vec<docker::Usage>, docker::DockerError>),
     Compacted(Vec<String>, Result<Vec<CompactResult>, admin::RunError>),
@@ -156,10 +155,6 @@ enum Status {
     },
     /// A message already written in the language that was active when it happened.
     Text(Tone, String),
-    BinEmptied,
-    BinAlreadyEmpty,
-    BinFailed(i32),
-    BinUnsupported,
     ProtectedSizesDone,
 }
 
@@ -176,7 +171,6 @@ enum Dialog {
         acknowledged: bool,
         recycle: bool,
     },
-    Recycle(Option<RecycleBinInfo>),
     Move {
         folder: KnownFolder,
         target: PathBuf,
@@ -191,7 +185,6 @@ enum Dialog {
         parent: PathBuf,
         delete_old: bool,
     },
-    Admin,
     ClearHistory,
     ProtectedInspection,
     Docker,
@@ -212,17 +205,10 @@ pub struct CleanerApp {
     search: String,
     show_risk: [bool; 3],
     last_scan: Option<ScanRequest>,
-    // Options.
-    app_caches: bool,
-    dev_caches: bool,
-    old_dumps: bool,
-    thumbnail_cache: bool,
-    shader_cache: bool,
-    app_logs: bool,
-    old_installers: bool,
-    inspect_protected: bool,
+    // Cleanup wizard.
+    wizard: wizard::Wizard,
     protected_sizes: Vec<(String, u64, bool)>,
-    temp_min_age_days: u64,
+    // Large and duplicate files.
     large_min_size: u64,
     folder: Option<PathBuf>,
     duplicate_min_size: u64,
@@ -250,14 +236,7 @@ pub struct CleanerApp {
     // Installed apps page.
     installed_apps: Option<Vec<InstalledApp>>,
     apps_search: String,
-    // Windows cleanup page.
-    win_selected: [bool; admin::WinTask::ALL.len()],
-    win_estimates: Option<Vec<Option<u64>>>,
-    windows_old: Option<PathBuf>,
-    win_results: Vec<TaskResult>,
-    // Developer page.
-    dev_age_days: u64,
-    dev_folder: Option<PathBuf>,
+    // WSL & Docker page.
     virtual_disks: Option<Vec<(PathBuf, u64)>>,
     vdisk_selected: Vec<bool>,
     vdisk_fstrim: bool,
@@ -443,26 +422,19 @@ pub fn setup_style(ctx: &egui::Context) {
 impl CleanerApp {
     pub fn new(ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
+        let drives = platform::drives();
         Self {
             ctx,
             english: platform::prefers_english(),
-            page: Page::Home,
+            page: Page::Wizard,
             items: Vec::new(),
             visible: Vec::new(),
             filter_dirty: true,
             search: String::new(),
             show_risk: [true; 3],
             last_scan: None,
-            app_caches: false,
-            dev_caches: false,
-            old_dumps: true,
-            thumbnail_cache: true,
-            shader_cache: true,
-            app_logs: true,
-            old_installers: true,
-            inspect_protected: false,
+            wizard: wizard::Wizard::new(&drives),
             protected_sizes: Vec::new(),
-            temp_min_age_days: 1,
             large_min_size: 500 * MB,
             folder: None,
             duplicate_min_size: 10 * MB,
@@ -473,7 +445,7 @@ impl CleanerApp {
             rx,
             status: Status::Welcome,
             dialog: None,
-            drives: platform::drives(),
+            drives,
             tree: None,
             space_current: 0,
             folder_infos: Vec::new(),
@@ -485,12 +457,6 @@ impl CleanerApp {
             compress_result: None,
             installed_apps: None,
             apps_search: String::new(),
-            win_selected: admin::WinTask::ALL.map(admin::WinTask::default_selected),
-            win_estimates: None,
-            windows_old: None,
-            win_results: Vec::new(),
-            dev_age_days: 30,
-            dev_folder: None,
             virtual_disks: None,
             vdisk_selected: Vec::new(),
             vdisk_fstrim: true,
@@ -520,19 +486,6 @@ impl CleanerApp {
             let _ = tx.send(work());
             ctx.request_repaint();
         });
-    }
-
-    fn cleanup_request(&self) -> ScanRequest {
-        ScanRequest::Cleanup {
-            app_caches: self.app_caches,
-            dev_caches: self.dev_caches,
-            old_dumps: self.old_dumps,
-            thumbnail_cache: self.thumbnail_cache,
-            shader_cache: self.shader_cache,
-            app_logs: self.app_logs,
-            old_installers: self.old_installers,
-            temp_min_age_days: self.temp_min_age_days,
-        }
     }
 
     fn start_scan(&mut self, request: ScanRequest) {
@@ -565,18 +518,6 @@ impl CleanerApp {
         self.status = Status::Text(tone, text.into());
     }
 
-    fn start_bin_query(&mut self) {
-        if self.idle() {
-            self.spawn(Job::QueryBin, || WorkerMsg::BinInfo(platform::query_recycle_bin()));
-        }
-    }
-
-    fn start_bin_empty(&mut self) {
-        if self.idle() {
-            self.spawn(Job::EmptyBin, || WorkerMsg::BinEmptied(platform::empty_recycle_bin()));
-        }
-    }
-
     fn start_protected_inspection(&mut self) {
         if self.idle() {
             self.spawn(Job::InspectProtected, || WorkerMsg::ProtectedSizes(scan::protected_folder_sizes()));
@@ -598,7 +539,7 @@ impl CleanerApp {
                     self.search.clear();
                     self.show_risk = [true; 3];
                     self.filter_dirty = true;
-                    self.page = Page::Results;
+                    self.page = Page::Find;
                 }
                 WorkerMsg::Deleted(report) => {
                     self.history_loaded = false;
@@ -626,11 +567,8 @@ impl CleanerApp {
                 WorkerMsg::Moved(folder, result) => self.moved(folder, result),
                 WorkerMsg::CacheSet(cache, result) => self.cache_set(cache, result),
                 WorkerMsg::CachesSet(results) => self.caches_set(results),
-                WorkerMsg::Estimates(estimates, windows_old) => {
-                    self.win_estimates = Some(estimates);
-                    self.windows_old = windows_old;
-                }
-                WorkerMsg::AdminDone(result) => self.admin_done(result),
+                WorkerMsg::WizardScanned(found) => self.wizard_scanned(*found),
+                WorkerMsg::WizardDone(outcome) => self.wizard_done(*outcome),
                 WorkerMsg::DockerUsage(usage) => self.docker_usage = Some(usage),
                 WorkerMsg::DockerCleaned(results, usage) => self.docker_cleaned(results, usage),
                 WorkerMsg::Compacted(notes, result) => self.compacted(notes, result),
@@ -643,20 +581,6 @@ impl CleanerApp {
                 WorkerMsg::AppsLoaded(apps) => self.installed_apps = Some(apps),
                 WorkerMsg::OneDriveSizes(sizes) => self.onedrive_sizes = Some(sizes),
                 WorkerMsg::OneDriveFreed(folder, before, result) => self.onedrive_freed(folder, before, result),
-                WorkerMsg::BinInfo(info) => match info {
-                    Some(info) if info.items == 0 => self.status = Status::BinAlreadyEmpty,
-                    _ if !cfg!(windows) => self.status = Status::BinUnsupported,
-                    _ => self.dialog = Some(Dialog::Recycle(info)),
-                },
-                WorkerMsg::BinEmptied(outcome) => {
-                    self.drives = platform::drives();
-                    self.status = match outcome {
-                        EmptyOutcome::Emptied => Status::BinEmptied,
-                        EmptyOutcome::AlreadyEmpty => Status::BinAlreadyEmpty,
-                        EmptyOutcome::Failed(code) => Status::BinFailed(code),
-                        EmptyOutcome::Unsupported => Status::BinUnsupported,
-                    }
-                }
                 WorkerMsg::ProtectedSizes(sizes) => {
                     self.protected_sizes = sizes;
                     self.status = Status::ProtectedSizesDone;
@@ -672,8 +596,8 @@ impl CleanerApp {
                 Tone::Info,
                 tr(
                     en,
-                    "Chọn nội dung cần quét. Không có tệp nào bị xóa cho đến khi bạn xem lại và xác nhận.",
-                    "Choose what to scan. Nothing is deleted until you review and confirm.",
+                    "Chọn ổ đĩa rồi bấm Bắt đầu quét. Không có tệp nào bị xóa cho đến khi bạn xem lại và xác nhận.",
+                    "Pick your drives and press Start scan. Nothing is deleted until you review and confirm.",
                 )
                 .into(),
             ),
@@ -725,21 +649,6 @@ impl CleanerApp {
                 }
                 (if *failed > 0 { Tone::Warning } else { Tone::Success }, text)
             }
-            Status::BinEmptied => (Tone::Success, tr(en, "Đã làm trống Thùng rác.", "Recycle Bin emptied.").into()),
-            Status::BinAlreadyEmpty => {
-                (Tone::Info, tr(en, "Thùng rác đã trống, không cần dọn.", "The Recycle Bin is already empty.").into())
-            }
-            Status::BinFailed(code) => (
-                Tone::Error,
-                if en {
-                    format!("Could not empty the Recycle Bin (error 0x{:08X}).", *code as u32)
-                } else {
-                    format!("Không thể làm trống Thùng rác (mã lỗi 0x{:08X}).", *code as u32)
-                },
-            ),
-            Status::BinUnsupported => {
-                (Tone::Warning, tr(en, "Chức năng Thùng rác chỉ có trên Windows.", "The Recycle Bin is only available on Windows.").into())
-            }
             Status::ProtectedSizesDone => (
                 Tone::Info,
                 tr(en, "Đã kiểm tra dung lượng thư mục hệ thống (chỉ đọc).", "Protected folder size check complete (read-only).").into(),
@@ -785,22 +694,20 @@ impl CleanerApp {
                 });
             });
             ui.add_space(18.0);
-            let results_label = if self.items.is_empty() {
-                self.t("Kết quả", "Results").to_string()
+            let find_label = if self.items.is_empty() {
+                self.t("Tệp lớn & trùng lặp", "Large & duplicate files").to_string()
             } else {
-                format!("{}  ({})", self.t("Kết quả", "Results"), self.items.len())
+                format!("{}  ({})", self.t("Tệp lớn & trùng lặp", "Large & duplicates"), self.items.len())
             };
             let nav = [
-                (Some(self.t("DỌN DẸP", "CLEAN UP")), Page::Home, self.t("Tổng quan", "Overview").to_string()),
-                (None, Page::Dev, self.t("Cho lập trình viên", "For developers").to_string()),
-                (None, Page::Windows, self.t("Dọn Windows", "Windows cleanup").to_string()),
-                (None, Page::Results, results_label),
+                (Some(self.t("DỌN DẸP", "CLEAN UP")), Page::Wizard, self.t("Dọn dẹp", "Clean up").to_string()),
                 (Some(self.t("CÔNG CỤ", "TOOLS")), Page::Space, self.t("Dung lượng ổ đĩa", "Disk usage").to_string()),
+                (None, Page::Find, find_label),
                 (None, Page::Compress, self.t("Nén thư mục", "Compress folders").to_string()),
                 (None, Page::Apps, self.t("Ứng dụng đã cài", "Installed apps").to_string()),
                 (None, Page::Relocate, self.t("Chuyển sang ổ khác", "Move to another drive").to_string()),
-                (None, Page::History, self.t("Lịch sử dọn dẹp", "Cleanup history").to_string()),
-                (Some(self.t("CÀI ĐẶT", "SETTINGS")), Page::Options, self.t("Tùy chọn quét", "Scan options").to_string()),
+                (None, Page::Containers, self.t("WSL & Docker", "WSL & Docker").to_string()),
+                (Some(self.t("NHẬT KÝ", "LOG")), Page::History, self.t("Lịch sử dọn dẹp", "Cleanup history").to_string()),
             ];
             for (group, page, label) in nav {
                 if let Some(group) = group {
@@ -857,17 +764,13 @@ impl CleanerApp {
                         Job::Scan if self.progress.cancelled() => self.t("Đang dừng quét…", "Stopping scan…"),
                         Job::Scan => self.t("Đang quét…", "Scanning…"),
                         Job::Delete => self.t("Đang xóa các tệp đã chọn…", "Deleting selected files…"),
-                        Job::QueryBin => self.t("Đang kiểm tra Thùng rác…", "Checking the Recycle Bin…"),
-                        Job::EmptyBin => self.t("Đang làm trống Thùng rác…", "Emptying the Recycle Bin…"),
+                        Job::Wizard if self.progress.cancelled() => self.t("Đang dừng…", "Stopping…"),
+                        Job::Wizard => self.t("Đang dọn dẹp theo từng bước…", "Running the cleanup…"),
                         Job::InspectProtected => self.t("Đang tính dung lượng thư mục được bảo vệ…", "Checking protected folder sizes…"),
                         Job::Analyze => self.t("Đang phân tích dung lượng…", "Analyzing disk usage…"),
                         Job::Measure => self.t("Đang đo dung lượng…", "Measuring sizes…"),
                         Job::Move => self.t("Đang chuyển dữ liệu…", "Moving data…"),
                         Job::SetCache => self.t("Đang đổi vị trí cache…", "Changing the cache location…"),
-                        Job::Admin => self.t(
-                            "Đang dọn với quyền quản trị… (DISM có thể mất nhiều phút)",
-                            "Cleaning with administrator rights… (DISM can take several minutes)",
-                        ),
                         Job::DockerCheck => self.t("Đang hỏi Docker…", "Asking Docker…"),
                         Job::DockerClean => self.t("Đang dọn Docker…", "Cleaning Docker…"),
                         Job::Compact => self.t("Đang thu nhỏ ổ đĩa ảo…", "Compacting virtual disks…"),
@@ -927,59 +830,18 @@ impl CleanerApp {
 
     // ----------------------------------------------------------------- pages
 
-    fn home_page(&mut self, ui: &mut egui::Ui) {
+    fn find_page(&mut self, ui: &mut egui::Ui) {
         page_header(
             ui,
-            self.t("Dọn dẹp máy tính", "Clean up your PC"),
-            self.t("Quét, xem lại rồi mới xóa — bạn luôn là người quyết định.", "Scan, review, then delete — you stay in control."),
+            self.t("Tệp lớn & tệp trùng lặp", "Large & duplicate files"),
+            self.t(
+                "Tìm trong thư mục bạn chọn. Đây có thể là dữ liệu cá nhân, nên không mục nào được chọn sẵn.",
+                "Searches a folder you pick. These may be personal files, so nothing is chosen for you.",
+            ),
         );
-        if self.job == Some(Job::Scan) {
-            self.scan_progress(ui);
-        }
-        self.drive_summary(ui);
         let idle = self.idle();
         ui.columns(2, |columns| {
             card(&mut columns[0], |ui| {
-                ui.label(RichText::new(self.t("Dọn rác nhanh", "Quick cleanup")).size(18.0).strong().color(TEXT));
-                ui.add_space(4.0);
-                bullet(
-                    ui,
-                    if self.english {
-                        format!("Temporary files older than {} day(s)", self.temp_min_age_days)
-                    } else {
-                        format!("Tệp tạm cũ hơn {} ngày", self.temp_min_age_days)
-                    },
-                );
-                bullet(ui, self.t("Cache trình duyệt (Chrome, Edge, Firefox, …)", "Browser caches (Chrome, Edge, Firefox, …)"));
-                if self.app_caches {
-                    bullet(ui, self.t("Cache Discord, Slack, Teams, VS Code", "Discord, Slack, Teams, VS Code caches"));
-                }
-                if self.dev_caches {
-                    bullet(ui, self.t("Cache npm, Yarn, pip, NuGet", "npm, Yarn, pip, NuGet caches"));
-                }
-                if self.old_dumps {
-                    bullet(ui, self.t("Tệp dump ứng dụng cũ hơn 30 ngày", "App crash dumps older than 30 days"));
-                }
-                if self.old_installers {
-                    bullet(
-                        ui,
-                        self.t(
-                            "Bộ cài (.exe, .msi, .iso…) trong Downloads cũ hơn 30 ngày",
-                            "Installers (.exe, .msi, .iso…) in Downloads older than 30 days",
-                        ),
-                    );
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(idle, primary_button(self.t("Quét ngay", "Scan now"))).clicked() {
-                        self.start_scan(self.cleanup_request());
-                    }
-                    if ui.link(self.t("Thêm mục quét…", "More locations…")).clicked() {
-                        self.page = Page::Options;
-                    }
-                });
-            });
-            card(&mut columns[1], |ui| {
                 ui.label(RichText::new(self.t("Tìm tệp lớn", "Find large files")).size(18.0).strong().color(TEXT));
                 ui.add_space(4.0);
                 ui.label(
@@ -1020,10 +882,7 @@ impl CleanerApp {
                     }
                 });
             });
-        });
-        ui.add_space(12.0);
-        ui.columns(2, |columns| {
-            card(&mut columns[0], |ui| {
+            card(&mut columns[1], |ui| {
                 ui.label(RichText::new(self.t("Tìm tệp trùng lặp", "Find duplicate files")).size(18.0).strong().color(TEXT));
                 ui.add_space(4.0);
                 ui.label(
@@ -1067,157 +926,12 @@ impl CleanerApp {
                     }
                 });
             });
-            card(&mut columns[1], |ui| {
-                ui.label(RichText::new(self.t("Thùng rác", "Recycle Bin")).size(18.0).strong().color(TEXT));
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(self.t(
-                        "Kiểm tra dung lượng và xóa vĩnh viễn mọi thứ trong Thùng rác.",
-                        "Check its size and permanently remove everything in it.",
-                    ))
-                    .color(MUTED),
-                );
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if ui.add_enabled(idle, secondary_button(self.t("Kiểm tra & làm trống…", "Check & empty…"))).clicked() {
-                        self.start_bin_query();
-                    }
-                });
-            });
         });
         ui.add_space(12.0);
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(self.t("Công cụ khác:", "More tools:")).color(MUTED));
-            for (page, label) in [
-                (Page::Space, self.t("Xem dung lượng ổ đĩa", "See disk usage")),
-                (Page::Dev, self.t("Dọn cho lập trình viên", "Developer cleanup")),
-                (Page::Relocate, self.t("Chuyển dữ liệu sang ổ khác", "Move data to another drive")),
-                (Page::Compress, self.t("Nén thư mục", "Compress folders")),
-                (Page::Apps, self.t("Ứng dụng theo dung lượng", "Apps by size")),
-                (Page::Windows, self.t("Dọn Windows (quản trị)", "Windows cleanup (admin)")),
-            ] {
-                if ui.add(secondary_button(label)).clicked() {
-                    self.page = page;
-                }
-            }
-        });
-        ui.add_space(12.0);
-        notice(
-            ui,
-            Tone::Info,
-            self.t(
-                "Mẹo: đóng trình duyệt và ứng dụng chat trước khi dọn để xóa được nhiều tệp hơn. Tệp đang được sử dụng sẽ tự động được bỏ qua.",
-                "Tip: close your browsers and chat apps before cleaning to free more space. Files in use are skipped automatically.",
-            ),
-        );
+        self.results_section(ui);
     }
 
-    fn options_page(&mut self, ui: &mut egui::Ui) {
-        page_header(
-            ui,
-            self.t("Tùy chọn quét", "Scan options"),
-            self.t(
-                "Chọn thêm vị trí cho “Dọn rác nhanh”. Mọi vị trí đều nằm trong hồ sơ người dùng của bạn.",
-                "Add locations to Quick cleanup. Everything is inside your own user profile.",
-            ),
-        );
-        egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| {
-            card(ui, |ui| {
-                ui.label(RichText::new(self.t("Tệp tạm (TEMP)", "Temporary files (TEMP)")).strong().color(TEXT));
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(self.t("Chỉ xóa tệp không thay đổi trong ít nhất", "Only files unchanged for at least")).color(MUTED));
-                    let label = |days: u64| if self.english { format!("{days} day(s)") } else { format!("{days} ngày") };
-                    egui::ComboBox::from_id_salt("temp-age").selected_text(label(self.temp_min_age_days)).show_ui(ui, |ui| {
-                        for days in TEMP_AGE_CHOICES {
-                            ui.selectable_value(&mut self.temp_min_age_days, days, label(days));
-                        }
-                    });
-                });
-                ui.label(RichText::new(self.t("Tệp tạm mới có thể vẫn đang được trình cài đặt hoặc ứng dụng sử dụng.", "Recent temp files may still be used by an installer or running app.")).small().color(MUTED));
-            });
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                let label = RichText::new(self.t("Cache ứng dụng", "App caches")).strong().color(TEXT);
-                ui.checkbox(&mut self.app_caches, label);
-                ui.label(RichText::new(self.t("Discord, Slack, Microsoft Teams, Visual Studio Code — chỉ các thư mục cache hiển thị có thể tự tạo lại.", "Discord, Slack, Microsoft Teams, Visual Studio Code — only render caches that are rebuilt automatically.")).color(MUTED));
-            });
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                let label = RichText::new(self.t("Cache công cụ lập trình", "Developer caches")).strong().color(TEXT);
-                ui.checkbox(&mut self.dev_caches, label);
-                ui.label(RichText::new(self.t("npm, Yarn, Python pip, cache HTTP NuGet (.NET). Không đụng tới package đã cài hay kho package NuGet toàn cục.", "npm, Yarn, Python pip, .NET NuGet HTTP cache. Installed packages and the global NuGet store are left alone.")).color(MUTED));
-            });
-            ui.add_space(10.0);
-            let english = self.english;
-            card(ui, |ui| {
-                let chosen = [self.thumbnail_cache, self.shader_cache, self.app_logs, self.old_dumps, self.old_installers].into_iter().filter(|on| *on).count();
-                let summary = if english {
-                    format!("Additional cleanup folders ({chosen}/5 selected)")
-                } else {
-                    format!("Thư mục dọn dẹp bổ sung (đã chọn {chosen}/5)")
-                };
-                egui::ComboBox::from_id_salt("additional-cleanup-folders")
-                    .selected_text(summary)
-                    // Stay open while ticking several boxes; close on a click outside.
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show_ui(ui, |ui| {
-                        ui.checkbox(&mut self.thumbnail_cache, tr(english, "Cache ảnh thu nhỏ và biểu tượng Windows", "Windows thumbnail and icon cache"));
-                        ui.checkbox(&mut self.shader_cache, tr(english, "Cache shader DirectX / NVIDIA / AMD", "DirectX / NVIDIA / AMD shader caches"));
-                        ui.checkbox(&mut self.app_logs, tr(english, "Log ứng dụng đã biết, cũ hơn 30 ngày", "Known app logs older than 30 days"));
-                        ui.checkbox(&mut self.old_dumps, tr(english, "Tệp dump ứng dụng cũ hơn 30 ngày", "App crash dumps older than 30 days"));
-                        ui.checkbox(&mut self.old_installers, tr(english, "Bộ cài (.exe, .msi, .msix, .appx, .iso) trong Downloads cũ hơn 30 ngày", "Installers (.exe, .msi, .msix, .appx, .iso) in Downloads older than 30 days"));
-                    });
-                ui.label(RichText::new(self.t("Cache có thể được tạo lại. Log và dump có thể chứa thông tin hữu ích để tìm lỗi. Bộ cài cũ thuộc nhóm \"Nên xem lại\": hãy giữ bộ cài không tải lại được.", "Caches can be rebuilt. Logs and crash dumps may contain useful troubleshooting details. Old installers are shown as \"Review\": keep any you cannot download again.")).small().color(MUTED));
-            });
-            ui.add_space(10.0);
-            card(ui, |ui| {
-                let mut inspect = self.inspect_protected;
-                if ui.checkbox(&mut inspect, self.t("Kiểm tra dung lượng Windows.old, WinSxS và Installer (chỉ đọc)", "Inspect Windows.old, WinSxS and Installer sizes (read-only)")).changed() {
-                    if inspect {
-                        self.dialog = Some(Dialog::ProtectedInspection);
-                    } else {
-                        self.inspect_protected = false;
-                        self.protected_sizes.clear();
-                    }
-                }
-                notice(
-                    ui,
-                    Tone::Warning,
-                    self.t(
-                        "Cảnh báo: các thư mục này chứa dữ liệu khôi phục và bảo trì Windows. App chỉ tính dung lượng; không quét tệp vào danh sách dọn dẹp và không xóa chúng.",
-                        "Warning: these folders contain Windows rollback and servicing data. The app only calculates their sizes; files are never listed for cleanup or deleted.",
-                    ),
-                );
-                if !self.protected_sizes.is_empty() {
-                    for (name, bytes, present) in &self.protected_sizes {
-                        let value = if *present { format_size(*bytes) } else { self.t("không tồn tại", "not present").to_string() };
-                        ui.label(RichText::new(format!("{name}: {value}")).color(MUTED));
-                    }
-                }
-                if self.inspect_protected && ui.add_enabled(self.idle(), secondary_button(self.t("Kiểm tra dung lượng", "Check sizes now"))).clicked() {
-                    self.start_protected_inspection();
-                }
-            });
-            ui.add_space(10.0);
-            notice(
-                ui,
-                Tone::Info,
-                self.t(
-                    "Luôn loại trừ: Windows, Windows.old, Program Files, ProgramData, tệp .sys, tệp hệ thống, tệp OneDrive chỉ có trên cloud, cookie, mật khẩu và lịch sử duyệt web.",
-                    "Always excluded: Windows, Windows.old, Program Files, ProgramData, .sys and system files, cloud-only OneDrive files, cookies, passwords and browsing history.",
-                ),
-            );
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if ui.add_enabled(self.idle(), primary_button(self.t("Quét với tùy chọn này", "Scan with these options"))).clicked() {
-                    self.start_scan(self.cleanup_request());
-                    self.page = Page::Home;
-                }
-            });
-        });
-    }
-
-    fn results_page(&mut self, ui: &mut egui::Ui) {
+    fn results_section(&mut self, ui: &mut egui::Ui) {
         let subtitle = match &self.last_scan {
             Some(ScanRequest::LargeFiles { folder, min_size }) => {
                 if self.english {
@@ -1229,13 +943,6 @@ impl CleanerApp {
             Some(ScanRequest::Cleanup { .. }) => {
                 self.t("Tệp tạm và cache có thể xóa an toàn", "Temporary files and caches that can be removed").to_string()
             }
-            Some(ScanRequest::DevProjects { folder, min_age_days }) => {
-                if self.english {
-                    format!("Build folders in projects unchanged for {min_age_days}+ days in {}", folder.display())
-                } else {
-                    format!("Thư mục build trong dự án không sửa từ {min_age_days} ngày trở lên, trong {}", folder.display())
-                }
-            }
             Some(ScanRequest::Duplicates { folder, min_size }) => {
                 if self.english {
                     format!("Extra copies of identical files of {} or more in {}", format_size(*min_size), folder.display())
@@ -1246,31 +953,15 @@ impl CleanerApp {
             Some(ScanRequest::DevCaches) => self
                 .t("Cache của công cụ lập trình — sẽ tự tải lại khi cần", "Developer tool caches — downloaded again when needed")
                 .to_string(),
-            None => self.t("Chưa có lần quét nào", "No scan yet").to_string(),
+            None => return,
         };
-        page_header(ui, self.t("Kết quả quét", "Scan results"), &subtitle);
         if self.job == Some(Job::Scan) {
             self.scan_progress(ui);
             return;
         }
+        ui.label(RichText::new(subtitle).strong().color(TEXT));
         if self.items.is_empty() {
-            card(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(24.0);
-                    icon_badge(ui, Tone::Success, 26.0);
-                    let text = if self.last_scan.is_some() {
-                        self.t("Không còn gì để dọn ở đây. Máy bạn đang gọn gàng!", "Nothing left to clean here. Your PC is tidy!")
-                    } else {
-                        self.t("Hãy bắt đầu bằng một lần quét ở trang Tổng quan.", "Start with a scan on the Overview page.")
-                    };
-                    ui.label(RichText::new(text).size(16.0).color(TEXT));
-                    ui.add_space(8.0);
-                    if ui.add(primary_button(self.t("Về Tổng quan", "Go to Overview"))).clicked() {
-                        self.page = Page::Home;
-                    }
-                    ui.add_space(24.0);
-                });
-            });
+            notice(ui, Tone::Success, self.t("Không còn gì ở đây.", "Nothing left here."));
             return;
         }
 
@@ -1481,7 +1172,6 @@ impl CleanerApp {
     fn dialogs(&mut self, ctx: &egui::Context) {
         match &self.dialog {
             Some(Dialog::Move { .. } | Dialog::Cache { .. } | Dialog::CacheAll { .. }) => return self.relocate_dialog(ctx),
-            Some(Dialog::Admin) => return self.windows_dialog(ctx),
             Some(Dialog::ClearHistory) => return self.history_dialog(ctx),
             Some(Dialog::Docker | Dialog::Compact) => return self.containers_dialog(ctx),
             Some(Dialog::CompressFolder(_)) => return self.compress_dialog(ctx),
@@ -1605,47 +1295,6 @@ impl CleanerApp {
                     return;
                 }
             }
-            Dialog::Recycle(info) => {
-                let info = *info;
-                let response = egui::Modal::new(egui::Id::unique("confirm-recycle")).frame(dialog_frame()).show(ctx, |ui| {
-                    ui.set_width(420.0);
-                    ui.label(RichText::new(tr(english, "Làm trống Thùng rác?", "Empty the Recycle Bin?")).size(20.0).strong().color(TEXT));
-                    let detail = match (info, english) {
-                        (Some(info), true) => format!("The Recycle Bin holds {} items ({}).", info.items, format_size(info.bytes)),
-                        (Some(info), false) => format!("Thùng rác đang có {} mục ({}).", info.items, format_size(info.bytes)),
-                        (None, true) => "The size of the Recycle Bin could not be read.".to_string(),
-                        (None, false) => "Không đọc được dung lượng Thùng rác.".to_string(),
-                    };
-                    ui.label(RichText::new(detail).color(MUTED));
-                    ui.add_space(6.0);
-                    notice(
-                        ui,
-                        Tone::Warning,
-                        tr(
-                            english,
-                            "Mọi mục trong Thùng rác trên tất cả ổ đĩa sẽ bị xóa vĩnh viễn.",
-                            "Everything in the Recycle Bin on every drive will be permanently deleted.",
-                        ),
-                    );
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if ui.add(secondary_button(tr(english, "Hủy", "Cancel"))).clicked() {
-                            close = true;
-                        }
-                        if ui.add(danger_button(tr(english, "Làm trống vĩnh viễn", "Empty permanently"))).clicked() {
-                            confirmed = true;
-                        }
-                    });
-                });
-                if response.should_close() {
-                    close = true;
-                }
-                if confirmed {
-                    self.dialog = None;
-                    self.start_bin_empty();
-                    return;
-                }
-            }
             Dialog::ProtectedInspection => {
                 let response = egui::Modal::new(egui::Id::unique("confirm-protected-inspection")).frame(dialog_frame()).show(ctx, |ui| {
                     ui.set_width(440.0);
@@ -1670,7 +1319,6 @@ impl CleanerApp {
                 }
                 if confirmed {
                     self.dialog = None;
-                    self.inspect_protected = true;
                     self.start_protected_inspection();
                     return;
                 }
@@ -1691,20 +1339,14 @@ impl eframe::App for CleanerApp {
         self.status_bar(ui);
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BACKGROUND).inner_margin(Margin::symmetric(28, 22))).show(ui, |ui| {
             match self.page {
-                Page::Home => {
-                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.home_page(ui));
-                }
-                Page::Options => self.options_page(ui),
-                Page::Results => self.results_page(ui),
+                Page::Wizard => self.wizard_page(ui),
+                Page::Find => self.find_page(ui),
                 Page::Space => self.space_page(ui),
-                Page::Dev => {
-                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.dev_page(ui));
-                }
                 Page::Relocate => {
                     egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.relocate_page(ui));
                 }
-                Page::Windows => {
-                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.windows_page(ui));
+                Page::Containers => {
+                    egui::ScrollArea::vertical().auto_shrink([false; 2]).show(ui, |ui| self.containers_page(ui));
                 }
                 Page::History => self.history_page(ui),
                 Page::Compress => {

@@ -13,7 +13,7 @@ pub(super) fn usage_bar(ui: &mut egui::Ui, fraction: f32, width: f32, color: Col
 }
 
 /// Bar color for how full a drive is.
-fn fullness_color(used: f32) -> Color32 {
+pub(super) fn fullness_color(used: f32) -> Color32 {
     if used > 0.9 {
         DANGER
     } else if used > 0.75 {
