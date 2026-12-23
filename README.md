@@ -97,7 +97,7 @@ System tools are started by their full path in `System32`. While running as admi
 
 ## Screenshots
 
-Taken from a test run with sample data, in English. The interface is also available in Vietnamese. Screenshots of the tool pages were taken before the wizard and show the earlier sidebar.
+Taken from a test run with sample data, in English. The interface is also available in Vietnamese. Some screenshots of the tool pages and of the wizard report were taken before the Windows 11 redesign and show the earlier look.
 
 <table>
 <tr><td width="50%"><img src="assets/screenshots/wizard-review.png" alt="Wizard: safe groups are ticked, groups to review are not"><br><sub><b>Wizard: safe groups are ticked, groups to review are not</b></sub></td><td width="50%"><img src="assets/screenshots/wizard-windows.png" alt="Wizard: Windows cleanup with administrator rights"><br><sub><b>Wizard: Windows cleanup with administrator rights</b></sub></td></tr>
