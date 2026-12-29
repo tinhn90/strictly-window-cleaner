@@ -146,7 +146,7 @@ pub(super) struct Wizard {
     expanded: HashSet<Category>,
 }
 
-fn same_drive(a: &Path, b: &Path) -> bool {
+pub(super) fn same_drive(a: &Path, b: &Path) -> bool {
     let key = |path: &Path| path.to_string_lossy().trim_end_matches(['\\', '/']).to_ascii_lowercase();
     key(a) == key(b)
 }

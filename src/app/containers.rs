@@ -147,22 +147,25 @@ impl CleanerApp {
                         }
                     });
                     ui.add_space(6.0);
-                    for (index, task) in DockerTask::ALL.into_iter().enumerate() {
-                        let color = if task.risky() { DANGER } else { TEXT };
-                        ui.checkbox(&mut self.docker_selected[index], RichText::new(task.title(english)).strong().color(color));
-                        ui.indent(("docker-task", index), |ui| {
-                            ui.label(RichText::new(task.description(english)).small().color(if task.risky() { DANGER } else { MUTED }));
-                            if let Some(result) = self.docker_results.iter().find(|r| r.task == task) {
-                                let text = match (&result.error, english) {
-                                    (Some(error), _) => error.clone(),
-                                    (None, true) => format!("Last run: freed {}", format_size(result.freed)),
-                                    (None, false) => format!("Lần chạy trước: giải phóng {}", format_size(result.freed)),
-                                };
-                                let color = if result.error.is_some() { DANGER } else { SUCCESS };
-                                ui.label(RichText::new(text).small().color(color));
+                    let selected = &mut self.docker_selected;
+                    let results = &self.docker_results;
+                    list(ui, |list| {
+                        for (index, task) in DockerTask::ALL.into_iter().enumerate() {
+                            let title = RichText::new(task.title(english)).color(if task.risky() { DANGER } else { TEXT });
+                            let right = match results.iter().find(|r| r.task == task) {
+                                None => RichText::new(""),
+                                Some(result) => match (&result.error, english) {
+                                    (Some(_), _) => RichText::new(tr(english, "lỗi", "failed")).color(DANGER),
+                                    (None, true) => RichText::new(format!("freed {}", format_size(result.freed))).color(SUCCESS),
+                                    (None, false) => RichText::new(format!("đã giải phóng {}", format_size(result.freed))).color(SUCCESS),
+                                },
+                            };
+                            let response = list.check_row(&mut selected[index], title, task.description(english), right);
+                            if let Some(error) = results.iter().find(|r| r.task == task).and_then(|r| r.error.clone()) {
+                                response.on_hover_text(error);
                             }
-                        });
-                    }
+                        }
+                    });
                 }
             }
             ui.add_space(4.0);
@@ -210,44 +213,43 @@ impl CleanerApp {
             }
             self.vdisk_selected.resize(disks.len(), true);
             let mut reveal = None;
-            for (index, (path, size)) in disks.iter().enumerate() {
-                ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.vdisk_selected[index], "");
-                    ui.add_sized([80.0, 20.0], egui::Label::new(RichText::new(format_size(*size)).strong().color(TEXT)));
-                    ui.add(egui::Label::new(RichText::new(path.display().to_string()).color(MUTED)).truncate());
-                    if platform::CAN_REVEAL
-                        && ui.add(egui::Button::new(RichText::new(tr(english, "Mở", "Open")).small().color(ACCENT)).frame(false)).clicked()
+            let selected = &mut self.vdisk_selected;
+            let results = &self.vdisk_results;
+            list(ui, |list| {
+                for (index, (path, size)) in disks.iter().enumerate() {
+                    let subtitle = match results.iter().find(|r| &r.path == path) {
+                        None => String::new(),
+                        Some(result) => match (&result.error, english) {
+                            (Some(error), true) => format!("Not compacted: {error}"),
+                            (Some(error), false) => format!("Chưa thu nhỏ được: {error}"),
+                            (None, true) => format!(
+                                "{} → {} (freed {})",
+                                format_size(result.before),
+                                format_size(result.after),
+                                format_size(result.freed())
+                            ),
+                            (None, false) => format!(
+                                "{} → {} (giải phóng {})",
+                                format_size(result.before),
+                                format_size(result.after),
+                                format_size(result.freed())
+                            ),
+                        },
+                    };
+                    let title = RichText::new(path.display().to_string()).color(TEXT);
+                    list.check_row(&mut selected[index], title, &subtitle, RichText::new(format_size(*size)).color(TEXT));
+                    if platform::CAN_REVEAL && list.link_row(tr(english, "Mở vị trí trong File Explorer", "Show in File Explorer"), "")
                     {
                         reveal = Some(path.clone());
                     }
-                });
-                if let Some(result) = self.vdisk_results.iter().find(|r| &r.path == path) {
-                    let text = match (&result.error, english) {
-                        (Some(error), true) => format!("Not compacted: {error}"),
-                        (Some(error), false) => format!("Chưa thu nhỏ được: {error}"),
-                        (None, true) => format!(
-                            "{} → {} (freed {})",
-                            format_size(result.before),
-                            format_size(result.after),
-                            format_size(result.freed())
-                        ),
-                        (None, false) => format!(
-                            "{} → {} (giải phóng {})",
-                            format_size(result.before),
-                            format_size(result.after),
-                            format_size(result.freed())
-                        ),
-                    };
-                    ui.indent(("vdisk-result", index), |ui| {
-                        ui.label(RichText::new(text).small().color(if result.error.is_some() { DANGER } else { SUCCESS }));
-                    });
                 }
-            }
+            });
             if let Some(path) = reveal {
                 platform::reveal_in_explorer(&path);
             }
-            ui.add_space(4.0);
-            ui.checkbox(
+            ui.add_space(8.0);
+            check(
+                ui,
                 &mut self.vdisk_fstrim,
                 tr(
                     english,
