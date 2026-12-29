@@ -459,7 +459,7 @@ impl CleanerApp {
                     } else {
                         format!("Xóa cache ở vị trí cũ ({})", format_size(old_size))
                     };
-                    ui.checkbox(&mut delete_old, label);
+                    check(ui, &mut delete_old, label);
                     notice(
                         ui,
                         Tone::Info,
@@ -510,7 +510,7 @@ impl CleanerApp {
                     } else {
                         format!("Xóa cache ở vị trí cũ ({})", format_size(old_size))
                     };
-                    ui.checkbox(&mut delete_old, label);
+                    check(ui, &mut delete_old, label);
                     notice(
                         ui,
                         Tone::Info,
