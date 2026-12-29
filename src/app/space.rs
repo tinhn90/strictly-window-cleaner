@@ -6,21 +6,10 @@ use super::*;
 pub(super) fn usage_bar(ui: &mut egui::Ui, fraction: f32, width: f32, color: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 8.0), egui::Sense::hover());
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), Color32::from_rgb(232, 236, 244));
+    painter.rect_filled(rect, CornerRadius::same(4), SEPARATOR);
     let mut filled = rect;
     filled.set_width((rect.width() * fraction.clamp(0.0, 1.0)).max(if fraction > 0.0 { 3.0 } else { 0.0 }));
     painter.rect_filled(filled, CornerRadius::same(4), color);
-}
-
-/// Bar color for how full a drive is.
-pub(super) fn fullness_color(used: f32) -> Color32 {
-    if used > 0.9 {
-        DANGER
-    } else if used > 0.75 {
-        Color32::from_rgb(214, 140, 20)
-    } else {
-        ACCENT
-    }
 }
 
 enum Row {
@@ -63,38 +52,20 @@ impl CleanerApp {
             return;
         }
         let drives = self.drives.clone();
+        let english = self.english;
+        let system = admin::system_drive();
         let mut analyze = None;
-        ui.horizontal_wrapped(|ui| {
+        list(ui, |list| {
             for drive in &drives {
-                egui::Frame::new()
-                    .fill(Color32::WHITE)
-                    .stroke(Stroke::new(1.0, CARD_STROKE))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::symmetric(14, 10))
-                    .show(ui, |ui| {
-                        ui.set_width(220.0);
-                        let used = if drive.total > 0 { 1.0 - drive.free as f32 / drive.total as f32 } else { 0.0 };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(drive.root.display().to_string()).strong().color(TEXT));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui
-                                    .add(
-                                        egui::Button::new(RichText::new(self.t("Phân tích", "Analyze")).small().color(ACCENT)).frame(false),
-                                    )
-                                    .clicked()
-                                {
-                                    analyze = Some(drive.root.clone());
-                                }
-                            });
-                        });
-                        usage_bar(ui, used, 192.0, fullness_color(used));
-                        let text = if self.english {
-                            format!("{} free of {}", format_size(drive.free), format_size(drive.total))
-                        } else {
-                            format!("Còn trống {} / {}", format_size(drive.free), format_size(drive.total))
-                        };
-                        ui.label(RichText::new(text).small().color(if used > 0.9 { DANGER } else { MUTED }));
-                    });
+                let name = drive.root.display().to_string();
+                let subtitle = if wizard::same_drive(&drive.root, &system) {
+                    tr(english, "Ổ hệ thống", "System drive")
+                } else {
+                    tr(english, "Ổ đĩa cục bộ", "Local disk")
+                };
+                if list.row(|ui| wizard::disk_row(ui, english, &name, subtitle, Some(drive), Some(tr(english, "Phân tích", "Analyze")))) {
+                    analyze = Some(drive.root.clone());
+                }
             }
         });
         ui.add_space(12.0);
