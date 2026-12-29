@@ -223,13 +223,13 @@ impl CleanerApp {
                             (Some(error), true) => format!("Not compacted: {error}"),
                             (Some(error), false) => format!("Chưa thu nhỏ được: {error}"),
                             (None, true) => format!(
-                                "{} → {} (freed {})",
+                                "{} before, {} after (freed {})",
                                 format_size(result.before),
                                 format_size(result.after),
                                 format_size(result.freed())
                             ),
                             (None, false) => format!(
-                                "{} → {} (giải phóng {})",
+                                "{} trước, {} sau (giải phóng {})",
                                 format_size(result.before),
                                 format_size(result.after),
                                 format_size(result.freed())
