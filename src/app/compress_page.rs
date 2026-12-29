@@ -242,10 +242,16 @@ impl CleanerApp {
                 let before = result.before.on_disk;
                 let after = result.after.on_disk;
                 let text = match (mode, english) {
-                    (Mode::Compress, true) => format!("Last run: {} → {} on disk.", format_size(before), format_size(after)),
-                    (Mode::Compress, false) => format!("Lần chạy trước: {} → {} trên đĩa.", format_size(before), format_size(after)),
-                    (Mode::Decompress, true) => format!("Decompressed: {} → {} on disk.", format_size(before), format_size(after)),
-                    (Mode::Decompress, false) => format!("Đã giải nén: {} → {} trên đĩa.", format_size(before), format_size(after)),
+                    (Mode::Compress, true) => format!("Last run: {} on disk before, {} after.", format_size(before), format_size(after)),
+                    (Mode::Compress, false) => {
+                        format!("Lần chạy trước: {} trên đĩa trước khi nén, {} sau khi nén.", format_size(before), format_size(after))
+                    }
+                    (Mode::Decompress, true) => {
+                        format!("Decompressed: {} on disk before, {} after.", format_size(before), format_size(after))
+                    }
+                    (Mode::Decompress, false) => {
+                        format!("Đã giải nén: {} trên đĩa trước, {} sau khi giải nén.", format_size(before), format_size(after))
+                    }
                 };
                 let text = match &result.error {
                     Some(error) => format!("{text} {error}"),
